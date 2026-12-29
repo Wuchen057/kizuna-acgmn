@@ -1,0 +1,37 @@
+{
+  "name": "kizuna-acgmn",
+  "version": "0.1.0",
+  "description": "Kizuna — 个人 ACGMN 二次元文化鉴赏与收藏桌面端",
+  "private": true,
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:electron": "node scripts/build-electron.mjs",
+    "dev:electron": "node scripts/build-electron.mjs --watch",
+    "dev": "node scripts/dev.mjs",
+    "build:renderer": "tsc --noEmit && vite build",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "electron ."
+  },
+  "dependencies": {
+    "hls.js": "^1.5.20",
+    "jszip": "^3.10.2",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sql.js": "^1.13.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/node": "^22.15.3",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@types/sql.js": "^1.4.9",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^36.2.0",
+    "esbuild": "^0.25.4",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

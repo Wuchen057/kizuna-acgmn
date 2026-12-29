@@ -1,0 +1,88 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { KizunaAPI } from '../shared/types';
+
+const api: KizunaAPI = {
+  // Library & Dashboard
+  getDashboardStats: () => ipcRenderer.invoke('dashboard:stats'),
+  getAnnualReport: (year, dimension) => ipcRenderer.invoke('analytics:annual', year, dimension),
+  listMedia: (filter) => ipcRenderer.invoke('media:list', filter),
+  getMediaDetail: (id) => ipcRenderer.invoke('media:detail', id),
+  createManualMedia: (input) => ipcRenderer.invoke('media:create-manual', input),
+  updateMedia: (input) => ipcRenderer.invoke('media:update', input),
+  savePlayState: (mediaId, state) => ipcRenderer.invoke('media:save-play-state', mediaId, state),
+  deleteMedia: (id) => ipcRenderer.invoke('media:delete', id),
+
+  // Bangumi Metadata
+  searchBangumi: (query, mediaType) => ipcRenderer.invoke('bangumi:search', query, mediaType),
+  importFromBangumi: (bangumiId, mediaType, initialStatus) =>
+    ipcRenderer.invoke('bangumi:import', bangumiId, mediaType, initialStatus),
+  refreshBangumiMetadata: (mediaId) => ipcRenderer.invoke('bangumi:refresh', mediaId),
+
+  // Episodes & Local File Binding
+  updateEpisode: (input) => ipcRenderer.invoke('episode:update', input),
+  addEpisode: (mediaId, title, localPath, streamUrl) =>
+    ipcRenderer.invoke('episode:add', mediaId, title, localPath, streamUrl),
+  pickVideoFile: (episodeId) => ipcRenderer.invoke('episode:pick-video', episodeId),
+  bindLocalFolder: (mediaId) => ipcRenderer.invoke('media:bind-folder', mediaId),
+
+  // Online Anime Search & Line Binding
+  searchOnlineAnime: (keyword) => ipcRenderer.invoke('online:anime-search', keyword),
+  bindOnlineAnimeLine: (mediaId, episodes) => ipcRenderer.invoke('online:anime-bind-line', mediaId, episodes),
+
+  // Danmaku Engine
+  getLocalDanmaku: (mediaId, episodeNumber) => ipcRenderer.invoke('danmaku:local-list', mediaId, episodeNumber),
+  sendDanmaku: (input) => ipcRenderer.invoke('danmaku:send', input),
+  fetchBilibiliDanmaku: (cid) => ipcRenderer.invoke('danmaku:fetch-bili', cid),
+  fetchOnlineDanmaku: (keyword, episodeNumber) => ipcRenderer.invoke('danmaku:fetch-online', keyword, episodeNumber),
+  pickDanmakuFile: () => ipcRenderer.invoke('danmaku:pick-file'),
+
+  // Comic Reader
+  bindComicLocalSource: (mediaId, mode) => ipcRenderer.invoke('comic:bind-local', mediaId, mode),
+  loadLocalComicPages: (localPath) => ipcRenderer.invoke('comic:load-local-pages', localPath),
+  searchOnlineComic: (keyword) => ipcRenderer.invoke('comic:online-search', keyword),
+  getOnlineComicChapters: (mangaId) => ipcRenderer.invoke('comic:online-chapters', mangaId),
+  getOnlineComicPages: (chapterId, dataSaver) => ipcRenderer.invoke('comic:online-pages', chapterId, dataSaver),
+
+  // Novel Reader
+  pickNovelFiles: (mediaId) => ipcRenderer.invoke('novel:pick-files', mediaId),
+  loadLocalNovel: (filePath) => ipcRenderer.invoke('novel:load-local', filePath),
+  searchOnlineNovel: (keyword) => ipcRenderer.invoke('novel:online-search', keyword),
+  getOnlineNovelVolumes: (novelId) => ipcRenderer.invoke('novel:online-volumes', novelId),
+  downloadOnlineNovelVolume: (novelId, volumeFile) =>
+    ipcRenderer.invoke('novel:online-download-volume', novelId, volumeFile),
+
+  // Bilibili Account QR Login
+  generateBiliLoginQr: () => ipcRenderer.invoke('bili:qr-generate'),
+  pollBiliLoginQr: (qrcodeKey) => ipcRenderer.invoke('bili:qr-poll', qrcodeKey),
+  logoutBiliAccount: () => ipcRenderer.invoke('bili:logout'),
+
+  // Music Player
+  bindMusicLocalSource: (mediaId, mode) => ipcRenderer.invoke('music:bind-local', mediaId, mode),
+  readLocalLyrics: (audioPath) => ipcRenderer.invoke('music:read-local-lrc', audioPath),
+  searchOnlineMusic: (keyword) => ipcRenderer.invoke('music:online-search', keyword),
+  resolveOnlineMusicStream: (track) => ipcRenderer.invoke('music:resolve-stream', track),
+  fetchOnlineLyrics: (title, artist) => ipcRenderer.invoke('music:online-lyrics', title, artist),
+
+  // Notes & Screenshots
+  createNote: (input) => ipcRenderer.invoke('note:create', input),
+  deleteNote: (noteId) => ipcRenderer.invoke('note:delete', noteId),
+
+  // Sources
+  listSources: () => ipcRenderer.invoke('sources:list'),
+  addSource: (source) => ipcRenderer.invoke('sources:add', source),
+  toggleSource: (id, enabled) => ipcRenderer.invoke('sources:toggle', id, enabled),
+  deleteSource: (id) => ipcRenderer.invoke('sources:delete', id),
+
+  // Settings & Personalization
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updatePreferences: (patch) => ipcRenderer.invoke('settings:update-prefs', patch),
+  pickWallpaperImage: () => ipcRenderer.invoke('settings:pick-wallpaper'),
+  openDataFolder: () => ipcRenderer.invoke('settings:open-data-folder'),
+  openExternalUrl: (url) => ipcRenderer.invoke('system:open-external', url),
+  toMediaUrl: (localPath) => {
+    if (!localPath) return null;
+    return `kizuna-media://local?path=${encodeURIComponent(localPath)}`;
+  },
+};
+
+contextBridge.exposeInMainWorld('kizuna', api);

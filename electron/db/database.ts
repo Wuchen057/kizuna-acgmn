@@ -1,0 +1,1249 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import initSqlJs, { type Database, type SqlValue } from 'sql.js';
+import type {
+  AnnualReportData,
+  AnnualReportDimension,
+  CharacterInfo,
+  ContentSource,
+  CreateManualMediaInput,
+  DanmakuItem,
+  DanmakuMode,
+  DashboardStats,
+  LastPlayState,
+  MediaDetailBundle,
+  MediaEpisode,
+  MediaItem,
+  MediaNote,
+  MediaRelation,
+  MediaStatus,
+  MediaType,
+  OnlineAnimeEpisode,
+  StaffMember,
+  UpdateEpisodeInput,
+  UpdateMediaInput,
+  UserPreferences,
+} from '../../shared/types';
+
+export const DEFAULT_PREFERENCES: UserPreferences = {
+  dynamicTheme: true,
+  accentPreset: 'indigo',
+  wallpaperMode: 'builtin',
+  wallpaperBuiltin: 'aurora',
+  wallpaperCustomPath: null,
+  wallpaperOpacity: 0.28,
+  wallpaperBlur: 8,
+  dandanAppId: '',
+  dandanAppSecret: '',
+  customDanmakuApi: '',
+  biliSessdata: '',
+  biliUserName: '',
+  biliUserAvatar: '',
+};
+
+function parseReleaseInfo(releaseDate: string): { year: number | null; season: string | null } {
+  const match = releaseDate.match(/^(\d{4})(?:-(\d{1,2}))?/);
+  if (!match) return { year: null, season: null };
+  const year = Number(match[1]);
+  const month = match[2] ? Number(match[2]) : null;
+  if (!month) return { year, season: `${year}` };
+  let seasonLabel = '冬';
+  if (month >= 4 && month <= 6) seasonLabel = '春';
+  else if (month >= 7 && month <= 9) seasonLabel = '夏';
+  else if (month >= 10) seasonLabel = '秋';
+  return { year, season: `${year} ${seasonLabel}` };
+}
+
+function safeJsonParse<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function todayDateKey(iso?: string): string {
+  return (iso || new Date().toISOString()).slice(0, 10);
+}
+
+export class KizunaDatabase {
+  private db!: Database;
+  private dbPath: string;
+
+  constructor(dbPath: string) {
+    this.dbPath = dbPath;
+  }
+
+  async init(): Promise<void> {
+    const dir = path.dirname(this.dbPath);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const SQL = await initSqlJs({
+      locateFile: (file: string) => require.resolve(`sql.js/dist/${file}`),
+    });
+
+    if (fs.existsSync(this.dbPath)) {
+      const buffer = fs.readFileSync(this.dbPath);
+      this.db = new SQL.Database(buffer);
+    } else {
+      this.db = new SQL.Database();
+    }
+
+    this.db.run('PRAGMA foreign_keys = ON;');
+    this.createSchema();
+    this.seedDefaultSources();
+    this.persist();
+  }
+
+  private createSchema(): void {
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS media_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        original_title TEXT DEFAULT '',
+        cover_url TEXT DEFAULT '',
+        local_cover_path TEXT,
+        release_date TEXT DEFAULT '',
+        release_year INTEGER,
+        release_season TEXT,
+        rating_external REAL,
+        rating_personal REAL,
+        status TEXT NOT NULL DEFAULT 'planned',
+        progress INTEGER NOT NULL DEFAULT 0,
+        total_units INTEGER,
+        synopsis TEXT DEFAULT '',
+        tags_json TEXT DEFAULT '[]',
+        staff_json TEXT DEFAULT '[]',
+        characters_json TEXT DEFAULT '[]',
+        bangumi_id INTEGER,
+        local_folder_path TEXT,
+        added_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_media_type ON media_items(media_type);
+      CREATE INDEX IF NOT EXISTS idx_media_bangumi ON media_items(bangumi_id);
+      CREATE INDEX IF NOT EXISTS idx_media_release ON media_items(release_year DESC, release_date DESC);
+
+      CREATE TABLE IF NOT EXISTS media_episodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        number REAL NOT NULL,
+        sort INTEGER NOT NULL DEFAULT 0,
+        title TEXT DEFAULT '',
+        title_cn TEXT DEFAULT '',
+        air_date TEXT DEFAULT '',
+        duration TEXT DEFAULT '',
+        watched INTEGER NOT NULL DEFAULT 0,
+        last_position_sec REAL NOT NULL DEFAULT 0,
+        local_path TEXT,
+        stream_url TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ep_media ON media_episodes(media_id, sort);
+
+      CREATE TABLE IF NOT EXISTS media_relations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        target_bangumi_id INTEGER,
+        target_media_id INTEGER,
+        relation_type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        cover_url TEXT DEFAULT ''
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_rel_source ON media_relations(source_media_id);
+
+      CREATE TABLE IF NOT EXISTS media_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        episode_number REAL,
+        content TEXT NOT NULL,
+        image_path TEXT,
+        timestamp_sec REAL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_notes_media ON media_notes(media_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS content_sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        base_url TEXT DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        config_json TEXT DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS media_danmaku (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+        episode_number REAL NOT NULL,
+        time_sec REAL NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'scroll',
+        color TEXT NOT NULL DEFAULT '#ffffff',
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_dm_media_ep ON media_danmaku(media_id, episode_number, time_sec);
+
+      CREATE TABLE IF NOT EXISTS app_preferences (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS activity_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id INTEGER,
+        media_type TEXT NOT NULL,
+        action TEXT NOT NULL,
+        date_key TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_activity_date ON activity_logs(date_key);
+    `);
+
+    // Safe schema migration for existing databases: add last_play_state_json column if missing
+    const cols = this.queryAll<{ name: string }>('PRAGMA table_info(media_items)');
+    if (!cols.some((c) => c.name === 'last_play_state_json')) {
+      this.db.run('ALTER TABLE media_items ADD COLUMN last_play_state_json TEXT');
+    }
+  }
+
+  private seedDefaultSources(): void {
+    const now = new Date().toISOString();
+    // Auto-disable legacy broken/fanfic sources if present
+    this.run(
+      `UPDATE content_sources SET enabled = 0 WHERE base_url IN (
+        'https://cj.lziapi.com/api.php/provide/vod/',
+        'https://bfzyapi.com/api.php/provide/vod/',
+        'https://www.quanben.io',
+        'https://www.ciweimao.com'
+      )`,
+    );
+
+    const defaults: Array<[string, MediaType, ContentSource['kind'], string]> = [
+      ['非凡动画源 (M3U8 已验证)', 'anime', 'stream', 'https://cj.ffzyapi.com/api.php/provide/vod/'],
+      ['速播动画源 (M3U8 已验证)', 'anime', 'stream', 'https://subocaiji.com/api.php/provide/vod/'],
+      ['如意动画源 (M3U8 已验证)', 'anime', 'stream', 'https://cj.rycjapi.com/api.php/provide/vod/'],
+      ['豪华动画源 (M3U8 已验证)', 'anime', 'stream', 'https://hhzyapi.com/api.php/provide/vod/'],
+      ['本地动画文件夹扫描', 'anime', 'local', ''],
+      ['MangaDex 官方在线漫画源 (代理直连)', 'comic', 'stream', 'https://api.mangadex.org'],
+      ['本地漫画包 (CBZ/ZIP/文件夹)', 'comic', 'local', ''],
+      ['B站完整版音频 + 网易云双语歌词', 'music', 'stream', 'https://api.bilibili.com'],
+      ['本地无损音乐库 (FLAC/MP3/LRC)', 'music', 'local', ''],
+      ['Novelia 原版日轻文库源 (官方台版 EPUB)', 'novel', 'stream', 'https://books.fishhawk.top/api/wenku'],
+      ['本地轻小说书库 (EPUB/TXT)', 'novel', 'local', ''],
+    ];
+
+    const existing = this.listSources();
+    for (const [name, mediaType, kind, baseUrl] of defaults) {
+      const exists = existing.some(
+        (s) =>
+          (baseUrl && s.baseUrl === baseUrl) ||
+          (!baseUrl && s.mediaType === mediaType && s.kind === kind),
+      );
+      if (!exists) {
+        this.run(
+          `INSERT INTO content_sources (name, media_type, kind, base_url, enabled, config_json, created_at)
+           VALUES (?, ?, ?, ?, 1, '{}', ?)`,
+          [name, mediaType, kind, baseUrl, now],
+        );
+      }
+    }
+  }
+
+  private persist(): void {
+    const data = this.db.export();
+    const tmpPath = `${this.dbPath}.tmp`;
+    fs.writeFileSync(tmpPath, Buffer.from(data));
+    fs.renameSync(tmpPath, this.dbPath);
+  }
+
+  private queryAll<T extends Record<string, unknown>>(sql: string, params: SqlValue[] = []): T[] {
+    const stmt = this.db.prepare(sql);
+    stmt.bind(params);
+    const rows: T[] = [];
+    while (stmt.step()) {
+      rows.push(stmt.getAsObject() as T);
+    }
+    stmt.free();
+    return rows;
+  }
+
+  private queryOne<T extends Record<string, unknown>>(sql: string, params: SqlValue[] = []): T | null {
+    const rows = this.queryAll<T>(sql, params);
+    return rows[0] ?? null;
+  }
+
+  private run(sql: string, params: SqlValue[] = []): number {
+    this.db.run(sql, params);
+    const row = this.queryOne<{ id: number }>('SELECT last_insert_rowid() as id');
+    return row?.id ?? 0;
+  }
+
+  private recordActivity(mediaId: number | null, mediaType: MediaType, action: string): void {
+    const now = new Date().toISOString();
+    this.run(
+      `INSERT INTO activity_logs (media_id, media_type, action, date_key, created_at) VALUES (?, ?, ?, ?, ?)`,
+      [mediaId, mediaType, action, todayDateKey(now), now],
+    );
+  }
+
+  private mapMediaRow(row: Record<string, unknown>): MediaItem {
+    return {
+      id: Number(row.id),
+      mediaType: String(row.media_type) as MediaType,
+      title: String(row.title ?? ''),
+      originalTitle: String(row.original_title ?? ''),
+      coverUrl: String(row.cover_url ?? ''),
+      localCoverPath: row.local_cover_path ? String(row.local_cover_path) : null,
+      releaseDate: String(row.release_date ?? ''),
+      releaseYear: row.release_year != null ? Number(row.release_year) : null,
+      releaseSeason: row.release_season ? String(row.release_season) : null,
+      ratingExternal: row.rating_external != null ? Number(row.rating_external) : null,
+      ratingPersonal: row.rating_personal != null ? Number(row.rating_personal) : null,
+      status: String(row.status) as MediaStatus,
+      progress: Number(row.progress ?? 0),
+      totalUnits: row.total_units != null ? Number(row.total_units) : null,
+      synopsis: String(row.synopsis ?? ''),
+      tags: safeJsonParse<string[]>(row.tags_json, []),
+      staff: safeJsonParse<StaffMember[]>(row.staff_json, []),
+      characters: safeJsonParse<CharacterInfo[]>(row.characters_json, []),
+      bangumiId: row.bangumi_id != null ? Number(row.bangumi_id) : null,
+      localFolderPath: row.local_folder_path ? String(row.local_folder_path) : null,
+      lastPlayState: safeJsonParse<LastPlayState | null>(row.last_play_state_json, null),
+      addedAt: String(row.added_at),
+      updatedAt: String(row.updated_at),
+      finishedAt: row.finished_at ? String(row.finished_at) : null,
+    };
+  }
+
+  private mapEpisodeRow(row: Record<string, unknown>): MediaEpisode {
+    return {
+      id: Number(row.id),
+      mediaId: Number(row.media_id),
+      number: Number(row.number),
+      sort: Number(row.sort),
+      title: String(row.title ?? ''),
+      titleCn: String(row.title_cn ?? ''),
+      airDate: String(row.air_date ?? ''),
+      duration: String(row.duration ?? ''),
+      watched: Number(row.watched) === 1,
+      lastPositionSec: Number(row.last_position_sec ?? 0),
+      localPath: row.local_path ? String(row.local_path) : null,
+      streamUrl: row.stream_url ? String(row.stream_url) : null,
+    };
+  }
+
+  private mapRelationRow(row: Record<string, unknown>): MediaRelation {
+    return {
+      id: Number(row.id),
+      sourceMediaId: Number(row.source_media_id),
+      targetBangumiId: row.target_bangumi_id != null ? Number(row.target_bangumi_id) : null,
+      targetMediaId: row.target_media_id != null ? Number(row.target_media_id) : null,
+      relationType: String(row.relation_type),
+      title: String(row.title),
+      mediaType: String(row.media_type) as MediaType,
+      coverUrl: String(row.cover_url ?? ''),
+    };
+  }
+
+  private mapNoteRow(row: Record<string, unknown>): MediaNote {
+    return {
+      id: Number(row.id),
+      mediaId: Number(row.media_id),
+      episodeNumber: row.episode_number != null ? Number(row.episode_number) : null,
+      content: String(row.content),
+      imagePath: row.image_path ? String(row.image_path) : null,
+      timestampSec: row.timestamp_sec != null ? Number(row.timestamp_sec) : null,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  // ---------- Preferences ----------
+  getPreferences(): UserPreferences {
+    const rows = this.queryAll<{ key: string; value: string }>('SELECT key, value FROM app_preferences');
+    const merged: Record<string, unknown> = { ...DEFAULT_PREFERENCES };
+    for (const r of rows) {
+      merged[r.key] = safeJsonParse(r.value, r.value);
+    }
+    return merged as unknown as UserPreferences;
+  }
+
+  updatePreferences(patch: Partial<UserPreferences>): UserPreferences {
+    for (const [key, val] of Object.entries(patch)) {
+      if (val === undefined) continue;
+      this.run(
+        `INSERT INTO app_preferences (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [key, JSON.stringify(val)],
+      );
+    }
+    this.persist();
+    return this.getPreferences();
+  }
+
+  // ---------- Library CRUD ----------
+  listMedia(filter?: { mediaType?: MediaType; status?: MediaStatus | 'all'; query?: string }): MediaItem[] {
+    const conditions: string[] = [];
+    const params: SqlValue[] = [];
+
+    if (filter?.mediaType) {
+      conditions.push('media_type = ?');
+      params.push(filter.mediaType);
+    }
+    if (filter?.status && filter.status !== 'all') {
+      conditions.push('status = ?');
+      params.push(filter.status);
+    }
+    if (filter?.query?.trim()) {
+      conditions.push('(title LIKE ? OR original_title LIKE ? OR tags_json LIKE ?)');
+      const like = `%${filter.query.trim()}%`;
+      params.push(like, like, like);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.queryAll(
+      `SELECT * FROM media_items ${where} ORDER BY COALESCE(release_date, '') DESC, added_at DESC`,
+      params,
+    );
+    return rows.map((r) => this.mapMediaRow(r));
+  }
+
+  getMediaById(id: number): MediaItem | null {
+    const row = this.queryOne('SELECT * FROM media_items WHERE id = ?', [id]);
+    return row ? this.mapMediaRow(row) : null;
+  }
+
+  getMediaByBangumiId(bangumiId: number): MediaItem | null {
+    const row = this.queryOne('SELECT * FROM media_items WHERE bangumi_id = ?', [bangumiId]);
+    return row ? this.mapMediaRow(row) : null;
+  }
+
+  getMediaDetail(id: number): MediaDetailBundle | null {
+    const item = this.getMediaById(id);
+    if (!item) return null;
+
+    const episodes = this.queryAll(
+      'SELECT * FROM media_episodes WHERE media_id = ? ORDER BY sort ASC, number ASC',
+      [id],
+    ).map((r) => this.mapEpisodeRow(r));
+
+    const relations = this.queryAll(
+      `SELECT r.*, m.id AS resolved_target_id
+       FROM media_relations r
+       LEFT JOIN media_items m ON m.bangumi_id IS NOT NULL AND m.bangumi_id = r.target_bangumi_id
+       WHERE r.source_media_id = ?
+       ORDER BY r.id ASC`,
+      [id],
+    ).map((r) => {
+      const rel = this.mapRelationRow(r);
+      if (r.resolved_target_id != null) {
+        rel.targetMediaId = Number(r.resolved_target_id);
+      }
+      return rel;
+    });
+
+    const notes = this.queryAll(
+      'SELECT * FROM media_notes WHERE media_id = ? ORDER BY created_at DESC',
+      [id],
+    ).map((r) => this.mapNoteRow(r));
+
+    return { item, episodes, relations, notes };
+  }
+
+  createManualMedia(input: CreateManualMediaInput): MediaItem {
+    const now = new Date().toISOString();
+    const { year, season } = parseReleaseInfo(input.releaseDate ?? '');
+    const status = input.status ?? 'planned';
+    const finishedAt = status === 'completed' ? now : null;
+
+    const id = this.run(
+      `INSERT INTO media_items (
+        media_type, title, original_title, cover_url, release_date, release_year, release_season,
+        status, progress, total_units, synopsis, tags_json, added_at, updated_at, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.mediaType,
+        input.title.trim(),
+        input.originalTitle?.trim() ?? '',
+        input.coverUrl?.trim() ?? '',
+        input.releaseDate?.trim() ?? '',
+        year,
+        season,
+        status,
+        input.totalUnits ?? null,
+        input.synopsis?.trim() ?? '',
+        JSON.stringify(input.tags ?? []),
+        now,
+        now,
+        finishedAt,
+      ],
+    );
+
+    if (input.totalUnits && input.totalUnits > 0 && input.totalUnits <= 200) {
+      for (let i = 1; i <= input.totalUnits; i++) {
+        this.run(
+          `INSERT INTO media_episodes (media_id, number, sort, title, title_cn, watched)
+           VALUES (?, ?, ?, ?, ?, 0)`,
+          [id, i, i, `Episode ${i}`, `第 ${i} 话`],
+        );
+      }
+    }
+
+    this.recordActivity(id, input.mediaType, 'add');
+    this.persist();
+    return this.getMediaById(id)!;
+  }
+
+  upsertFromBangumi(data: {
+    mediaType: MediaType;
+    bangumiId: number;
+    title: string;
+    originalTitle: string;
+    coverUrl: string;
+    localCoverPath: string | null;
+    releaseDate: string;
+    ratingExternal: number | null;
+    totalUnits: number | null;
+    synopsis: string;
+    tags: string[];
+    staff: StaffMember[];
+    characters: CharacterInfo[];
+    initialStatus?: MediaStatus;
+    episodes: Array<{ number: number; sort: number; title: string; titleCn: string; airDate: string; duration: string }>;
+    relations: Array<{ targetBangumiId: number; relationType: string; title: string; mediaType: MediaType; coverUrl: string }>;
+  }): MediaItem {
+    const now = new Date().toISOString();
+    const { year, season } = parseReleaseInfo(data.releaseDate);
+    const existing = this.getMediaByBangumiId(data.bangumiId);
+
+    let mediaId: number;
+    if (existing) {
+      mediaId = existing.id;
+      this.run(
+        `UPDATE media_items SET
+          title = ?, original_title = ?, cover_url = ?, local_cover_path = COALESCE(?, local_cover_path),
+          release_date = ?, release_year = ?, release_season = ?,
+          rating_external = ?, total_units = COALESCE(?, total_units),
+          synopsis = ?, tags_json = ?, staff_json = ?, characters_json = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          data.title,
+          data.originalTitle,
+          data.coverUrl,
+          data.localCoverPath,
+          data.releaseDate,
+          year,
+          season,
+          data.ratingExternal,
+          data.totalUnits,
+          data.synopsis,
+          JSON.stringify(data.tags),
+          JSON.stringify(data.staff),
+          JSON.stringify(data.characters),
+          now,
+          mediaId,
+        ],
+      );
+    } else {
+      const status = data.initialStatus ?? 'watching';
+      const finishedAt = status === 'completed' ? now : null;
+      mediaId = this.run(
+        `INSERT INTO media_items (
+          media_type, title, original_title, cover_url, local_cover_path,
+          release_date, release_year, release_season,
+          rating_external, status, progress, total_units,
+          synopsis, tags_json, staff_json, characters_json,
+          bangumi_id, added_at, updated_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          data.mediaType,
+          data.title,
+          data.originalTitle,
+          data.coverUrl,
+          data.localCoverPath,
+          data.releaseDate,
+          year,
+          season,
+          data.ratingExternal,
+          status,
+          data.totalUnits,
+          data.synopsis,
+          JSON.stringify(data.tags),
+          JSON.stringify(data.staff),
+          JSON.stringify(data.characters),
+          data.bangumiId,
+          now,
+          now,
+          finishedAt,
+        ],
+      );
+      this.recordActivity(mediaId, data.mediaType, 'add');
+    }
+
+    const existingEps = this.queryAll('SELECT * FROM media_episodes WHERE media_id = ?', [mediaId]).map((r) =>
+      this.mapEpisodeRow(r),
+    );
+    const epBySort = new Map<number, MediaEpisode>();
+    for (const ep of existingEps) epBySort.set(ep.sort, ep);
+
+    for (const ep of data.episodes) {
+      const found = epBySort.get(ep.sort);
+      if (found) {
+        this.run(
+          `UPDATE media_episodes SET title = ?, title_cn = ?, air_date = ?, duration = ? WHERE id = ?`,
+          [ep.title, ep.titleCn, ep.airDate, ep.duration, found.id],
+        );
+      } else {
+        this.run(
+          `INSERT INTO media_episodes (media_id, number, sort, title, title_cn, air_date, duration, watched)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+          [mediaId, ep.number, ep.sort, ep.title, ep.titleCn, ep.airDate, ep.duration],
+        );
+      }
+    }
+
+    this.run('DELETE FROM media_relations WHERE source_media_id = ?', [mediaId]);
+    for (const rel of data.relations) {
+      this.run(
+        `INSERT INTO media_relations (source_media_id, target_bangumi_id, relation_type, title, media_type, cover_url)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [mediaId, rel.targetBangumiId, rel.relationType, rel.title, rel.mediaType, rel.coverUrl],
+      );
+    }
+
+    this.persist();
+    return this.getMediaById(mediaId)!;
+  }
+
+  updateMedia(input: UpdateMediaInput): MediaItem {
+    const existing = this.getMediaById(input.id);
+    if (!existing) throw new Error('Media item not found');
+
+    const now = new Date().toISOString();
+    const nextStatus = input.status ?? existing.status;
+    let finishedAt = input.finishedAt !== undefined ? input.finishedAt : existing.finishedAt;
+    if (nextStatus === 'completed' && !finishedAt) {
+      finishedAt = now;
+      this.recordActivity(existing.id, existing.mediaType, 'complete');
+    } else if (nextStatus !== 'completed' && input.status) {
+      finishedAt = null;
+    }
+
+    const nextReleaseDate = input.releaseDate !== undefined ? input.releaseDate.trim() : existing.releaseDate;
+    const parsedRel = input.releaseDate !== undefined ? parseReleaseInfo(nextReleaseDate) : { year: existing.releaseYear, season: existing.releaseSeason };
+
+    // If coverUrl was explicitly edited, clear stale localCoverPath so new URL displays
+    const clearLocalCover = input.coverUrl !== undefined && input.coverUrl.trim() !== existing.coverUrl;
+
+    this.run(
+      `UPDATE media_items SET
+        title = ?, original_title = ?, cover_url = ?, local_cover_path = ?,
+        release_date = ?, release_year = ?, release_season = ?,
+        status = ?, rating_personal = ?, rating_external = ?, progress = ?, total_units = ?,
+        synopsis = ?, tags_json = ?, local_folder_path = ?, updated_at = ?, finished_at = ?
+       WHERE id = ?`,
+      [
+        input.title !== undefined ? input.title.trim() : existing.title,
+        input.originalTitle !== undefined ? input.originalTitle.trim() : existing.originalTitle,
+        input.coverUrl !== undefined ? input.coverUrl.trim() : existing.coverUrl,
+        clearLocalCover ? null : existing.localCoverPath,
+        nextReleaseDate,
+        parsedRel.year,
+        parsedRel.season,
+        nextStatus,
+        input.ratingPersonal !== undefined ? input.ratingPersonal : existing.ratingPersonal,
+        input.ratingExternal !== undefined ? input.ratingExternal : existing.ratingExternal,
+        input.progress !== undefined ? input.progress : existing.progress,
+        input.totalUnits !== undefined ? input.totalUnits : existing.totalUnits,
+        input.synopsis !== undefined ? input.synopsis : existing.synopsis,
+        input.tags !== undefined ? JSON.stringify(input.tags) : JSON.stringify(existing.tags),
+        input.localFolderPath !== undefined ? input.localFolderPath : existing.localFolderPath,
+        now,
+        finishedAt,
+        input.id,
+      ],
+    );
+
+    this.persist();
+    return this.getMediaById(input.id)!;
+  }
+
+  savePlayState(mediaId: number, state: LastPlayState): void {
+    const existing = this.getMediaById(mediaId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const nextStatus = existing.status === 'planned' ? 'watching' : existing.status;
+    this.run(
+      `UPDATE media_items SET last_play_state_json = ?, status = ?, updated_at = ? WHERE id = ?`,
+      [JSON.stringify(state), nextStatus, now, mediaId],
+    );
+    this.persist();
+  }
+
+  deleteMedia(id: number): void {
+    this.run('DELETE FROM media_items WHERE id = ?', [id]);
+    this.persist();
+  }
+
+  getEpisodeById(id: number): MediaEpisode | null {
+    const row = this.queryOne('SELECT * FROM media_episodes WHERE id = ?', [id]);
+    return row ? this.mapEpisodeRow(row) : null;
+  }
+
+  updateEpisode(input: UpdateEpisodeInput): MediaEpisode {
+    const existing = this.getEpisodeById(input.id);
+    if (!existing) throw new Error('Episode not found');
+
+    const nextWatched = input.watched !== undefined ? (input.watched ? 1 : 0) : existing.watched ? 1 : 0;
+    const nextPos = input.lastPositionSec !== undefined ? input.lastPositionSec : existing.lastPositionSec;
+    const nextLocal = input.localPath !== undefined ? input.localPath : existing.localPath;
+    const nextStream = input.streamUrl !== undefined ? input.streamUrl : existing.streamUrl;
+
+    this.run(
+      `UPDATE media_episodes
+       SET watched = ?, last_position_sec = ?, local_path = ?, stream_url = ?
+       WHERE id = ?`,
+      [nextWatched, nextPos, nextLocal, nextStream, input.id],
+    );
+
+    const countRow = this.queryOne<{ watched_count: number; total_count: number }>(
+      `SELECT SUM(CASE WHEN watched = 1 THEN 1 ELSE 0 END) as watched_count, COUNT(*) as total_count
+       FROM media_episodes WHERE media_id = ?`,
+      [existing.mediaId],
+    );
+    const watchedCount = Number(countRow?.watched_count ?? 0);
+    const totalCount = Number(countRow?.total_count ?? 0);
+    const parent = this.getMediaById(existing.mediaId);
+    const now = new Date().toISOString();
+
+    if (parent) {
+      if (input.watched && !existing.watched) {
+        this.recordActivity(parent.id, parent.mediaType, 'watch');
+      }
+      let nextStatus = parent.status;
+      let finishedAt = parent.finishedAt;
+      if (totalCount > 0 && watchedCount >= totalCount && parent.status !== 'completed') {
+        nextStatus = 'completed';
+        finishedAt = now;
+        this.recordActivity(parent.id, parent.mediaType, 'complete');
+      } else if (watchedCount > 0 && parent.status === 'planned') {
+        nextStatus = 'watching';
+      }
+      this.run(
+        `UPDATE media_items SET progress = ?, status = ?, finished_at = ?, updated_at = ? WHERE id = ?`,
+        [watchedCount, nextStatus, finishedAt, now, existing.mediaId],
+      );
+    }
+
+    this.persist();
+    return this.getEpisodeById(input.id)!;
+  }
+
+  addEpisode(mediaId: number, title: string, localPath: string | null = null, streamUrl: string | null = null): MediaEpisode {
+    const maxRow = this.queryOne<{ max_sort: number }>(
+      'SELECT COALESCE(MAX(sort), 0) as max_sort FROM media_episodes WHERE media_id = ?',
+      [mediaId],
+    );
+    const nextNum = Number(maxRow?.max_sort ?? 0) + 1;
+    const id = this.run(
+      `INSERT INTO media_episodes (media_id, number, sort, title, title_cn, watched, local_path, stream_url)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      [mediaId, nextNum, nextNum, title, title, localPath, streamUrl],
+    );
+    this.run(
+      `UPDATE media_items SET total_units = (SELECT COUNT(*) FROM media_episodes WHERE media_id = ?), updated_at = ? WHERE id = ?`,
+      [mediaId, new Date().toISOString(), mediaId],
+    );
+    this.persist();
+    return this.getEpisodeById(id)!;
+  }
+
+  appendMediaUnits(
+    mediaId: number,
+    units: Array<{ title: string; localPath?: string | null; streamUrl?: string | null }>,
+    folderPath?: string | null,
+  ): number {
+    const existing = this.queryAll('SELECT * FROM media_episodes WHERE media_id = ?', [mediaId]).map((r) =>
+      this.mapEpisodeRow(r),
+    );
+    const existingPaths = new Set(existing.map((e) => e.localPath).filter(Boolean));
+    let maxSort = existing.reduce((m, e) => Math.max(m, e.sort), 0);
+    let added = 0;
+
+    for (const u of units) {
+      if (u.localPath && existingPaths.has(u.localPath)) continue;
+      maxSort += 1;
+      this.run(
+        `INSERT INTO media_episodes (media_id, number, sort, title, title_cn, watched, local_path, stream_url)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+        [mediaId, maxSort, maxSort, u.title, u.title, u.localPath ?? null, u.streamUrl ?? null],
+      );
+      added++;
+    }
+
+    this.run(
+      `UPDATE media_items
+       SET total_units = (SELECT COUNT(*) FROM media_episodes WHERE media_id = ?),
+           local_folder_path = COALESCE(?, local_folder_path),
+           updated_at = ?
+       WHERE id = ?`,
+      [mediaId, folderPath ?? null, new Date().toISOString(), mediaId],
+    );
+    this.persist();
+    return added;
+  }
+
+  bindOnlineAnimeLine(mediaId: number, onlineEps: OnlineAnimeEpisode[]): number {
+    const existing = this.queryAll('SELECT * FROM media_episodes WHERE media_id = ? ORDER BY sort ASC', [mediaId]).map(
+      (r) => this.mapEpisodeRow(r),
+    );
+
+    let boundCount = 0;
+    if (existing.length === 0) {
+      onlineEps.forEach((ep, idx) => {
+        this.run(
+          `INSERT INTO media_episodes (media_id, number, sort, title, title_cn, watched, stream_url)
+           VALUES (?, ?, ?, ?, ?, 0, ?)`,
+          [mediaId, idx + 1, idx + 1, ep.title, ep.title, ep.url],
+        );
+        boundCount++;
+      });
+    } else {
+      onlineEps.forEach((ep, idx) => {
+        const numMatch = ep.title.match(/(\d{1,3})/);
+        const epNum = numMatch ? Number(numMatch[1]) : idx + 1;
+        const target =
+          existing.find((e) => e.number === epNum) ??
+          existing[idx] ??
+          null;
+        if (target) {
+          this.run('UPDATE media_episodes SET stream_url = ? WHERE id = ?', [ep.url, target.id]);
+          boundCount++;
+        } else {
+          this.run(
+            `INSERT INTO media_episodes (media_id, number, sort, title, title_cn, watched, stream_url)
+             VALUES (?, ?, ?, ?, ?, 0, ?)`,
+            [mediaId, idx + 1, existing.length + idx + 1, ep.title, ep.title, ep.url],
+          );
+          boundCount++;
+        }
+      });
+    }
+
+    this.run(
+      `UPDATE media_items
+       SET total_units = COALESCE(total_units, (SELECT COUNT(*) FROM media_episodes WHERE media_id = ?)),
+           updated_at = ?
+       WHERE id = ?`,
+      [mediaId, new Date().toISOString(), mediaId],
+    );
+    this.persist();
+    return boundCount;
+  }
+
+  bindFilesToMedia(
+    mediaId: number,
+    folderPath: string,
+    files: Array<{ episodeNumber: number | null; filePath: string; fileName: string }>,
+  ): number {
+    const episodes = this.queryAll('SELECT * FROM media_episodes WHERE media_id = ? ORDER BY sort ASC', [mediaId]).map(
+      (r) => this.mapEpisodeRow(r),
+    );
+    let matchedCount = 0;
+
+    if (episodes.length === 0) {
+      files.forEach((f, idx) => {
+        const epNum = f.episodeNumber ?? idx + 1;
+        this.run(
+          `INSERT INTO media_episodes (media_id, number, sort, title, title_cn, watched, local_path)
+           VALUES (?, ?, ?, ?, ?, 0, ?)`,
+          [mediaId, epNum, idx + 1, f.fileName, `第 ${epNum} 话`, f.filePath],
+        );
+        matchedCount++;
+      });
+    } else {
+      for (const file of files) {
+        if (file.episodeNumber != null) {
+          const target = episodes.find((e) => e.number === file.episodeNumber || e.sort === file.episodeNumber);
+          if (target) {
+            this.run('UPDATE media_episodes SET local_path = ? WHERE id = ?', [file.filePath, target.id]);
+            matchedCount++;
+          }
+        }
+      }
+      if (matchedCount === 0) {
+        const limit = Math.min(files.length, episodes.length);
+        for (let i = 0; i < limit; i++) {
+          this.run('UPDATE media_episodes SET local_path = ? WHERE id = ?', [files[i].filePath, episodes[i].id]);
+          matchedCount++;
+        }
+      }
+    }
+
+    this.run('UPDATE media_items SET local_folder_path = ?, updated_at = ? WHERE id = ?', [
+      folderPath,
+      new Date().toISOString(),
+      mediaId,
+    ]);
+    this.persist();
+    return matchedCount;
+  }
+
+  // ---------- Danmaku ----------
+  getLocalDanmaku(mediaId: number, episodeNumber: number): DanmakuItem[] {
+    const rows = this.queryAll(
+      `SELECT * FROM media_danmaku WHERE media_id = ? AND episode_number = ? ORDER BY time_sec ASC`,
+      [mediaId, episodeNumber],
+    );
+    return rows.map((r) => ({
+      id: `local_${r.id}`,
+      time: Number(r.time_sec),
+      mode: (String(r.mode) as DanmakuMode) || 'scroll',
+      color: String(r.color || '#ffffff'),
+      text: String(r.text || ''),
+      source: 'local',
+    }));
+  }
+
+  insertDanmaku(input: {
+    mediaId: number;
+    episodeNumber: number;
+    time: number;
+    mode: DanmakuMode;
+    color: string;
+    text: string;
+  }): DanmakuItem {
+    const now = new Date().toISOString();
+    const id = this.run(
+      `INSERT INTO media_danmaku (media_id, episode_number, time_sec, mode, color, text, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [input.mediaId, input.episodeNumber, input.time, input.mode, input.color, input.text.trim(), now],
+    );
+    this.persist();
+    return {
+      id: `local_${id}`,
+      time: input.time,
+      mode: input.mode,
+      color: input.color,
+      text: input.text.trim(),
+      source: 'local',
+    };
+  }
+
+  // ---------- Notes ----------
+  createNote(data: {
+    mediaId: number;
+    episodeNumber?: number | null;
+    content: string;
+    imagePath?: string | null;
+    timestampSec?: number | null;
+  }): MediaNote {
+    const now = new Date().toISOString();
+    const id = this.run(
+      `INSERT INTO media_notes (media_id, episode_number, content, image_path, timestamp_sec, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [data.mediaId, data.episodeNumber ?? null, data.content, data.imagePath ?? null, data.timestampSec ?? null, now],
+    );
+    const media = this.getMediaById(data.mediaId);
+    if (media) this.recordActivity(media.id, media.mediaType, 'note');
+    this.persist();
+    return this.mapNoteRow(this.queryOne('SELECT * FROM media_notes WHERE id = ?', [id])!);
+  }
+
+  deleteNote(noteId: number): void {
+    this.run('DELETE FROM media_notes WHERE id = ?', [noteId]);
+    this.persist();
+  }
+
+  // ---------- Sources ----------
+  listSources(): ContentSource[] {
+    return this.queryAll('SELECT * FROM content_sources ORDER BY id ASC').map((r) => ({
+      id: Number(r.id),
+      name: String(r.name),
+      mediaType: String(r.media_type) as MediaType,
+      kind: String(r.kind) as ContentSource['kind'],
+      baseUrl: String(r.base_url ?? ''),
+      enabled: Number(r.enabled) === 1,
+      configJson: String(r.config_json ?? '{}'),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  addSource(source: Omit<ContentSource, 'id' | 'createdAt'>): ContentSource {
+    const now = new Date().toISOString();
+    const id = this.run(
+      `INSERT INTO content_sources (name, media_type, kind, base_url, enabled, config_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [source.name, source.mediaType, source.kind, source.baseUrl, source.enabled ? 1 : 0, source.configJson, now],
+    );
+    this.persist();
+    return this.listSources().find((s) => s.id === id)!;
+  }
+
+  toggleSource(id: number, enabled: boolean): void {
+    this.run('UPDATE content_sources SET enabled = ? WHERE id = ?', [enabled ? 1 : 0, id]);
+    this.persist();
+  }
+
+  deleteSource(id: number): void {
+    this.run('DELETE FROM content_sources WHERE id = ?', [id]);
+    this.persist();
+  }
+
+  // ---------- Dashboard Stats ----------
+  getDashboardStats(): DashboardStats {
+    const types: MediaType[] = ['anime', 'comic', 'music', 'novel'];
+    const totalByType: Record<MediaType, number> = { anime: 0, comic: 0, music: 0, novel: 0 };
+    const completedByType: Record<MediaType, number> = { anime: 0, comic: 0, music: 0, novel: 0 };
+
+    const countRows = this.queryAll<{ media_type: string; status: string; cnt: number }>(
+      'SELECT media_type, status, COUNT(*) as cnt FROM media_items GROUP BY media_type, status',
+    );
+    let watchingCount = 0;
+    for (const row of countRows) {
+      const t = row.media_type as MediaType;
+      if (types.includes(t)) {
+        totalByType[t] += Number(row.cnt);
+        if (row.status === 'completed') completedByType[t] += Number(row.cnt);
+      }
+      if (row.status === 'watching') watchingCount += Number(row.cnt);
+    }
+
+    const epRow = this.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM media_episodes WHERE watched = 1');
+    const noteRow = this.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM media_notes');
+    const avgRow = this.queryOne<{ avg_score: number | null }>(
+      'SELECT AVG(rating_personal) as avg_score FROM media_items WHERE rating_personal IS NOT NULL',
+    );
+
+    const recentItems = this.queryAll('SELECT * FROM media_items ORDER BY updated_at DESC LIMIT 12').map((r) =>
+      this.mapMediaRow(r),
+    );
+
+    const watchingItems = this.queryAll(
+      `SELECT * FROM media_items WHERE status = 'watching' OR last_play_state_json IS NOT NULL ORDER BY updated_at DESC LIMIT 8`,
+    ).map((r) => this.mapMediaRow(r));
+
+    const continueWatching = watchingItems.map((media) => {
+      const epRowNext = this.queryOne(
+        'SELECT * FROM media_episodes WHERE media_id = ? AND watched = 0 ORDER BY sort ASC LIMIT 1',
+        [media.id],
+      );
+      return {
+        media,
+        nextEpisode: epRowNext ? this.mapEpisodeRow(epRowNext) : null,
+      };
+    });
+
+    return {
+      totalByType,
+      completedByType,
+      watchingCount,
+      totalEpisodesWatched: Number(epRow?.cnt ?? 0),
+      totalNotes: Number(noteRow?.cnt ?? 0),
+      averageScore: avgRow?.avg_score != null ? Math.round(Number(avgRow.avg_score) * 10) / 10 : null,
+      recentItems,
+      continueWatching,
+    };
+  }
+
+  // ---------- Dual-Dimension Annual ACGMN Analytics Report ----------
+  getAnnualReport(
+    year: number | 'all' = 'all',
+    dimension: AnnualReportDimension = 'watched',
+  ): AnnualReportData {
+    const allItems = this.listMedia();
+    const currentYear = new Date().getFullYear();
+    const availableYears: number[] = [];
+    for (let y = currentYear; y >= 1990; y--) {
+      availableYears.push(y);
+    }
+
+    const matchesYearStr = (iso: string | null) => {
+      if (year === 'all') return true;
+      return Boolean(iso && iso.startsWith(String(year)));
+    };
+
+    // Separate Watched-Year Board vs Release-Year Board cleanly!
+    const filteredItems =
+      year === 'all'
+        ? allItems
+        : dimension === 'release'
+          ? allItems.filter((i) => {
+              const relY = i.releaseYear ?? (i.releaseDate ? Number(i.releaseDate.slice(0, 4)) : null);
+              return relY === year;
+            })
+          : allItems.filter(
+              (i) => matchesYearStr(i.addedAt) || matchesYearStr(i.finishedAt) || matchesYearStr(i.updatedAt),
+            );
+
+    const byType: Record<MediaType, number> = { anime: 0, comic: 0, music: 0, novel: 0 };
+    const monthlyMap = Array.from({ length: 12 }, (_, idx) => ({
+      month: idx + 1,
+      added: 0,
+      completed: 0,
+      released: 0,
+    }));
+
+    const scoreCounts = new Map<number, number>();
+    for (let s = 1; s <= 10; s++) scoreCounts.set(s, 0);
+
+    // Bangumi Rating Distribution specifically for ANIME only!
+    const bgmBuckets = [
+      { label: '<6.0', min: 0, max: 6.0, count: 0 },
+      { label: '6.0-6.5', min: 6.0, max: 6.5, count: 0 },
+      { label: '6.5-7.0', min: 6.5, max: 7.0, count: 0 },
+      { label: '7.0-7.5', min: 7.0, max: 7.5, count: 0 },
+      { label: '7.5-8.0', min: 7.5, max: 8.0, count: 0 },
+      { label: '8.0-8.5', min: 8.0, max: 8.5, count: 0 },
+      { label: '8.5-9.0', min: 8.5, max: 9.0, count: 0 },
+      { label: '9.0+', min: 9.0, max: 11, count: 0 },
+    ];
+    let animeBgmSum = 0;
+    let animeBgmCount = 0;
+
+    const tagCounts = new Map<string, number>();
+    const peopleCounts = new Map<string, { role: string; count: number }>();
+
+    let totalCompleted = 0;
+    let scoreSum = 0;
+    let scoreNum = 0;
+
+    for (const item of filteredItems) {
+      byType[item.mediaType] = (byType[item.mediaType] ?? 0) + 1;
+
+      if (dimension === 'release') {
+        if (item.releaseDate && item.releaseDate.length >= 7) {
+          const m = Number(item.releaseDate.slice(5, 7));
+          if (m >= 1 && m <= 12) monthlyMap[m - 1].released += 1;
+        }
+        if (item.status === 'completed') totalCompleted += 1;
+      } else {
+        if (matchesYearStr(item.addedAt)) {
+          const m = Number(item.addedAt.slice(5, 7));
+          if (m >= 1 && m <= 12) monthlyMap[m - 1].added += 1;
+        }
+        if (item.status === 'completed' && matchesYearStr(item.finishedAt || item.updatedAt)) {
+          totalCompleted += 1;
+          const m = Number((item.finishedAt || item.updatedAt).slice(5, 7));
+          if (m >= 1 && m <= 12) monthlyMap[m - 1].completed += 1;
+        }
+      }
+
+      if (item.ratingPersonal != null) {
+        const rounded = Math.max(1, Math.min(10, Math.round(item.ratingPersonal)));
+        scoreCounts.set(rounded, (scoreCounts.get(rounded) ?? 0) + 1);
+        scoreSum += item.ratingPersonal;
+        scoreNum += 1;
+      }
+
+      // Anime-only Bangumi score distribution & mean
+      if (item.mediaType === 'anime' && item.ratingExternal != null && item.ratingExternal > 0) {
+        animeBgmSum += item.ratingExternal;
+        animeBgmCount += 1;
+        const bucket = bgmBuckets.find((b) => item.ratingExternal! >= b.min && item.ratingExternal! < b.max);
+        if (bucket) bucket.count += 1;
+      }
+
+      for (const tag of item.tags) {
+        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+      }
+
+      const seenNames = new Set<string>();
+      for (const ch of item.characters) {
+        if (ch.cv && !seenNames.has(ch.cv)) {
+          seenNames.add(ch.cv);
+          const prev = peopleCounts.get(ch.cv) ?? { role: '声优 CV', count: 0 };
+          prev.count += 1;
+          peopleCounts.set(ch.cv, prev);
+        }
+      }
+      for (const st of item.staff) {
+        if (['导演', '监督', '动画制作', '音乐', '作者'].includes(st.role) && st.name) {
+          const primary = st.name.split(/[\/、,，]/)[0].trim();
+          if (primary && !seenNames.has(primary)) {
+            seenNames.add(primary);
+            const prev = peopleCounts.get(primary) ?? { role: st.role, count: 0 };
+            prev.count += 1;
+            peopleCounts.set(primary, prev);
+          }
+        }
+      }
+    }
+
+    const heatmapCounts = new Map<string, number>();
+    const bumpDate = (dateKey: string) => {
+      if (!dateKey || dateKey.length < 10) return;
+      if (year !== 'all' && !dateKey.startsWith(String(year))) return;
+      heatmapCounts.set(dateKey, (heatmapCounts.get(dateKey) ?? 0) + 1);
+    };
+
+    const logRows = this.queryAll<{ date_key: string }>('SELECT date_key FROM activity_logs');
+    for (const r of logRows) bumpDate(String(r.date_key));
+
+    for (const item of allItems) {
+      bumpDate(todayDateKey(item.addedAt));
+      if (item.finishedAt) bumpDate(todayDateKey(item.finishedAt));
+    }
+
+    const noteRows = this.queryAll<{ created_at: string }>('SELECT created_at FROM media_notes');
+    let totalNotes = 0;
+    for (const r of noteRows) {
+      const d = todayDateKey(String(r.created_at));
+      if (year === 'all' || d.startsWith(String(year))) totalNotes += 1;
+      bumpDate(d);
+    }
+
+    const epRow = this.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM media_episodes WHERE watched = 1');
+
+    const topTags = Array.from(tagCounts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+
+    const topPeople = Array.from(peopleCounts.entries())
+      .map(([name, info]) => ({ name, role: info.role, count: info.count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10);
+
+    // Hall of Fame: STRICTLY >= 8.0 score only!
+    const topRatedItems = [...filteredItems]
+      .filter((i) => {
+        const s = i.ratingPersonal ?? i.ratingExternal ?? 0;
+        return s >= 8.0;
+      })
+      .sort((a, b) => (b.ratingPersonal ?? b.ratingExternal ?? 0) - (a.ratingPersonal ?? a.ratingExternal ?? 0))
+      .slice(0, 12);
+
+    return {
+      year,
+      dimension,
+      availableYears,
+      totalAdded: filteredItems.length,
+      totalCompleted,
+      totalEpisodesWatched: Number(epRow?.cnt ?? 0),
+      totalNotes,
+      averagePersonalScore: scoreNum > 0 ? Math.round((scoreSum / scoreNum) * 10) / 10 : null,
+      animeBangumiCount: animeBgmCount,
+      animeBangumiAverage: animeBgmCount > 0 ? Math.round((animeBgmSum / animeBgmCount) * 100) / 100 : null,
+      animeBangumiDistribution: bgmBuckets,
+      byType,
+      monthlyActivity: monthlyMap,
+      scoreDistribution: Array.from(scoreCounts.entries()).map(([score, count]) => ({ score, count })),
+      topTags,
+      topPeople,
+      heatmap: Array.from(heatmapCounts.entries()).map(([date, count]) => ({ date, count })),
+      topRatedItems,
+    };
+  }
+}

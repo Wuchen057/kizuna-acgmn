@@ -1,0 +1,504 @@
+export type MediaType = 'anime' | 'comic' | 'music' | 'novel';
+
+export type MediaStatus = 'watching' | 'completed' | 'planned' | 'on_hold' | 'dropped';
+
+export interface StaffMember {
+  role: string;
+  name: string;
+}
+
+export interface CharacterInfo {
+  id: number;
+  name: string;
+  nameCn: string;
+  role: string;
+  avatar: string;
+  cv: string;
+}
+
+export interface AnimePlayState {
+  kind: 'anime';
+  episodeId: number | null;
+  episodeNumber: number;
+  episodeTitle: string;
+  sourceMode: 'local' | 'online_episode' | 'online_override';
+  streamUrl?: string | null;
+  overrideTitle?: string | null;
+  positionSec: number;
+  durationSec?: number;
+  updatedAt: string;
+}
+
+export interface ComicSavedChapter {
+  id: string;
+  title: string;
+  source: 'local' | 'online';
+  localPath?: string | null;
+  onlineChapterId?: string | null;
+  episodeDbId?: number | null;
+}
+
+export interface ComicPlayState {
+  kind: 'comic';
+  sourceMode: 'local' | 'online';
+  chapters: ComicSavedChapter[];
+  chapterIndex: number;
+  chapterTitle: string;
+  pageIndex: number;
+  scrollTop: number;
+  readMode: 'webtoon' | 'single' | 'double_rtl';
+  updatedAt: string;
+}
+
+export interface NovelPlayState {
+  kind: 'novel';
+  filePath: string;
+  volumeTitle: string;
+  badge?: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  scrollTop: number;
+  updatedAt: string;
+}
+
+export type LastPlayState = AnimePlayState | ComicPlayState | NovelPlayState;
+
+export interface MediaItem {
+  id: number;
+  mediaType: MediaType;
+  title: string;
+  originalTitle: string;
+  coverUrl: string;
+  localCoverPath: string | null;
+  releaseDate: string;
+  releaseYear: number | null;
+  releaseSeason: string | null;
+  ratingExternal: number | null;
+  ratingPersonal: number | null;
+  status: MediaStatus;
+  progress: number;
+  totalUnits: number | null;
+  synopsis: string;
+  tags: string[];
+  staff: StaffMember[];
+  characters: CharacterInfo[];
+  bangumiId: number | null;
+  localFolderPath: string | null;
+  lastPlayState: LastPlayState | null;
+  addedAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export interface MediaEpisode {
+  id: number;
+  mediaId: number;
+  number: number;
+  sort: number;
+  title: string;
+  titleCn: string;
+  airDate: string;
+  duration: string;
+  watched: boolean;
+  lastPositionSec: number;
+  localPath: string | null;
+  streamUrl: string | null;
+}
+
+export interface MediaRelation {
+  id: number;
+  sourceMediaId: number;
+  targetBangumiId: number | null;
+  targetMediaId: number | null;
+  relationType: string;
+  title: string;
+  mediaType: MediaType;
+  coverUrl: string;
+}
+
+export interface MediaNote {
+  id: number;
+  mediaId: number;
+  episodeNumber: number | null;
+  content: string;
+  imagePath: string | null;
+  timestampSec: number | null;
+  createdAt: string;
+}
+
+export interface ContentSource {
+  id: number;
+  name: string;
+  mediaType: MediaType;
+  kind: 'local' | 'stream' | 'plugin';
+  baseUrl: string;
+  enabled: boolean;
+  configJson: string;
+  createdAt: string;
+}
+
+export interface BangumiSearchResult {
+  id: number;
+  bgmType: number;
+  mediaType: MediaType;
+  name: string;
+  nameCn: string;
+  summary: string;
+  date: string;
+  score: number | null;
+  rank: number | null;
+  coverUrl: string;
+  tags: string[];
+  eps: number | null;
+}
+
+export interface MediaDetailBundle {
+  item: MediaItem;
+  episodes: MediaEpisode[];
+  relations: MediaRelation[];
+  notes: MediaNote[];
+}
+
+export interface DashboardStats {
+  totalByType: Record<MediaType, number>;
+  completedByType: Record<MediaType, number>;
+  watchingCount: number;
+  totalEpisodesWatched: number;
+  totalNotes: number;
+  averageScore: number | null;
+  recentItems: MediaItem[];
+  continueWatching: Array<{
+    media: MediaItem;
+    nextEpisode: MediaEpisode | null;
+  }>;
+}
+
+// ---------- Online Anime Source Engine ----------
+export interface OnlineAnimeEpisode {
+  title: string;
+  url: string;
+  isDirectStream: boolean;
+}
+
+export interface OnlineAnimeLine {
+  lineName: string;
+  isM3u8: boolean;
+  verified?: boolean;
+  episodes: OnlineAnimeEpisode[];
+}
+
+export interface OnlineAnimeResult {
+  sourceId: number;
+  sourceName: string;
+  vodId: string;
+  title: string;
+  pic: string;
+  remarks: string;
+  year: string;
+  typeName: string;
+  matchScore: number;
+  verifiedPlayable: boolean;
+  lines: OnlineAnimeLine[];
+}
+
+// ---------- Danmaku System ----------
+export type DanmakuMode = 'scroll' | 'top' | 'bottom';
+
+export interface DanmakuItem {
+  id: string;
+  time: number;
+  mode: DanmakuMode;
+  color: string;
+  text: string;
+  source: 'local' | 'bilibili' | 'dandan' | 'xml';
+}
+
+// ---------- Comic Reader (Local + MangaDex Online) ----------
+export interface OnlineComicResult {
+  id: string;
+  title: string;
+  altTitle: string;
+  coverUrl: string;
+  status: string;
+  year: number | null;
+  tags: string[];
+  description: string;
+}
+
+export interface OnlineComicChapter {
+  id: string;
+  chapter: string;
+  volume: string;
+  title: string;
+  language: string;
+  pages: number;
+  publishAt: string;
+}
+
+// ---------- Novel Reader (Local EPUB / TXT + Online Search) ----------
+export interface NovelChapter {
+  index: number;
+  title: string;
+  paragraphs: string[];
+  images: string[];
+}
+
+export interface NovelBook {
+  title: string;
+  format: 'epub' | 'txt' | 'online';
+  chapters: NovelChapter[];
+  illustrations: string[];
+}
+
+export interface OnlineNovelResult {
+  id: string;
+  source: 'novelia';
+  sourceLabel: string;
+  title: string;
+  originalTitle: string;
+  author: string;
+  artist: string;
+  coverUrl: string;
+  description: string;
+}
+
+export interface OnlineNovelVolume {
+  id: string;
+  novelId: string;
+  volumeFile: string;
+  title: string;
+  downloadUrl: string;
+  cachedLocalPath: string | null;
+}
+
+export interface BiliQrGenerateResult {
+  url: string;
+  qrcodeKey: string;
+}
+
+export interface BiliQrPollResult {
+  status: 'waiting' | 'scanned' | 'expired' | 'success' | 'error';
+  message: string;
+  userName?: string;
+  userAvatar?: string;
+}
+
+// ---------- Dedicated ACG Music Player ----------
+export interface MusicTrack {
+  id: string;
+  mediaId?: number;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string;
+  durationSec: number;
+  audioUrl: string;
+  bvid?: string | null;
+  localPath?: string | null;
+  lrcText?: string | null;
+  source: 'local' | 'online';
+}
+
+export interface OnlineMusicResult {
+  id: string;
+  source: 'bilibili' | 'itunes';
+  sourceLabel: string;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string;
+  bvid?: string;
+  previewUrl?: string;
+  durationSec: number;
+  durationLabel: string;
+}
+
+// ---------- Personalization & Annual Analytics ----------
+export interface UserPreferences {
+  dynamicTheme: boolean;
+  accentPreset: string;
+  wallpaperMode: 'builtin' | 'custom';
+  wallpaperBuiltin: string;
+  wallpaperCustomPath: string | null;
+  wallpaperOpacity: number;
+  wallpaperBlur: number;
+  dandanAppId: string;
+  dandanAppSecret: string;
+  customDanmakuApi: string;
+  biliSessdata: string;
+  biliUserName: string;
+  biliUserAvatar: string;
+}
+
+export type AnnualReportDimension = 'watched' | 'release';
+
+export interface AnnualReportData {
+  year: number | 'all';
+  dimension: AnnualReportDimension;
+  availableYears: number[];
+  totalAdded: number;
+  totalCompleted: number;
+  totalEpisodesWatched: number;
+  totalNotes: number;
+  averagePersonalScore: number | null;
+  animeBangumiCount: number;
+  animeBangumiAverage: number | null;
+  animeBangumiDistribution: Array<{ label: string; min: number; max: number; count: number }>;
+  byType: Record<MediaType, number>;
+  monthlyActivity: Array<{ month: number; added: number; completed: number; released: number }>;
+  scoreDistribution: Array<{ score: number; count: number }>;
+  topTags: Array<{ tag: string; count: number }>;
+  topPeople: Array<{ name: string; role: string; count: number }>;
+  heatmap: Array<{ date: string; count: number }>;
+  topRatedItems: MediaItem[];
+}
+
+export interface AppSettings {
+  dataDir: string;
+  dbPath: string;
+  cacheDir: string;
+  screenshotsDir: string;
+  preferences: UserPreferences;
+}
+
+export interface CreateManualMediaInput {
+  mediaType: MediaType;
+  title: string;
+  originalTitle?: string;
+  coverUrl?: string;
+  releaseDate?: string;
+  totalUnits?: number | null;
+  status?: MediaStatus;
+  synopsis?: string;
+  tags?: string[];
+}
+
+export interface UpdateMediaInput {
+  id: number;
+  title?: string;
+  originalTitle?: string;
+  coverUrl?: string;
+  releaseDate?: string;
+  status?: MediaStatus;
+  ratingPersonal?: number | null;
+  ratingExternal?: number | null;
+  progress?: number;
+  totalUnits?: number | null;
+  synopsis?: string;
+  tags?: string[];
+  localFolderPath?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface UpdateEpisodeInput {
+  id: number;
+  watched?: boolean;
+  lastPositionSec?: number;
+  localPath?: string | null;
+  streamUrl?: string | null;
+}
+
+export interface CreateNoteInput {
+  mediaId: number;
+  episodeNumber?: number | null;
+  content: string;
+  imageDataUrl?: string | null;
+  timestampSec?: number | null;
+}
+
+export interface KizunaAPI {
+  // Library & Dashboard
+  getDashboardStats: () => Promise<DashboardStats>;
+  getAnnualReport: (year?: number | 'all', dimension?: AnnualReportDimension) => Promise<AnnualReportData>;
+  listMedia: (filter?: { mediaType?: MediaType; status?: MediaStatus | 'all'; query?: string }) => Promise<MediaItem[]>;
+  getMediaDetail: (id: number) => Promise<MediaDetailBundle | null>;
+  createManualMedia: (input: CreateManualMediaInput) => Promise<MediaItem>;
+  updateMedia: (input: UpdateMediaInput) => Promise<MediaItem>;
+  savePlayState: (mediaId: number, state: LastPlayState) => Promise<void>;
+  deleteMedia: (id: number) => Promise<void>;
+
+  // Bangumi Metadata Scraper
+  searchBangumi: (query: string, mediaType: MediaType) => Promise<BangumiSearchResult[]>;
+  importFromBangumi: (bangumiId: number, mediaType: MediaType, initialStatus?: MediaStatus) => Promise<MediaItem>;
+  refreshBangumiMetadata: (mediaId: number) => Promise<MediaDetailBundle>;
+
+  // Episodes & Local File Binding
+  updateEpisode: (input: UpdateEpisodeInput) => Promise<MediaEpisode>;
+  addEpisode: (mediaId: number, title: string, localPath?: string | null, streamUrl?: string | null) => Promise<MediaEpisode>;
+  pickVideoFile: (episodeId: number) => Promise<MediaEpisode | null>;
+  bindLocalFolder: (mediaId: number) => Promise<{ matchedCount: number; folderPath: string } | null>;
+
+  // Online Anime Search & Stream Binding
+  searchOnlineAnime: (keyword: string) => Promise<OnlineAnimeResult[]>;
+  bindOnlineAnimeLine: (mediaId: number, episodes: OnlineAnimeEpisode[]) => Promise<number>;
+
+  // Danmaku Engine
+  getLocalDanmaku: (mediaId: number, episodeNumber: number) => Promise<DanmakuItem[]>;
+  sendDanmaku: (input: {
+    mediaId: number;
+    episodeNumber: number;
+    time: number;
+    mode: DanmakuMode;
+    color: string;
+    text: string;
+  }) => Promise<DanmakuItem>;
+  fetchBilibiliDanmaku: (cid: string) => Promise<DanmakuItem[]>;
+  fetchOnlineDanmaku: (keyword: string, episodeNumber: number) => Promise<{ source: string; items: DanmakuItem[] }>;
+  pickDanmakuFile: () => Promise<DanmakuItem[] | null>;
+
+  // Comic Reader (Local CBZ/Folder + Online MangaDex)
+  bindComicLocalSource: (mediaId: number, mode: 'folder' | 'archive') => Promise<{ addedCount: number } | null>;
+  loadLocalComicPages: (localPath: string) => Promise<string[]>;
+  searchOnlineComic: (keyword: string) => Promise<OnlineComicResult[]>;
+  getOnlineComicChapters: (mangaId: string) => Promise<OnlineComicChapter[]>;
+  getOnlineComicPages: (chapterId: string, dataSaver?: boolean) => Promise<string[]>;
+
+  // Light Novel Reader (Local EPUB/TXT + Original Japanese Light Novel Wenku EPUB)
+  pickNovelFiles: (mediaId: number) => Promise<{ addedCount: number } | null>;
+  loadLocalNovel: (filePath: string) => Promise<NovelBook>;
+  searchOnlineNovel: (keyword: string) => Promise<OnlineNovelResult[]>;
+  getOnlineNovelVolumes: (novelId: string) => Promise<{
+    title: string;
+    authors: string[];
+    artists: string[];
+    introduction: string;
+    volumes: OnlineNovelVolume[];
+  }>;
+  downloadOnlineNovelVolume: (novelId: string, volumeFile: string) => Promise<string>;
+
+  // Bilibili Account QR Login (Optional Hi-Res Audio & Fast CDN)
+  generateBiliLoginQr: () => Promise<BiliQrGenerateResult>;
+  pollBiliLoginQr: (qrcodeKey: string) => Promise<BiliQrPollResult>;
+  logoutBiliAccount: () => Promise<UserPreferences>;
+
+  // Dedicated ACG Music Player (Local + Full-length Bilibili Audio + Bilingual Lyrics)
+  bindMusicLocalSource: (mediaId: number, mode: 'folder' | 'files') => Promise<{ addedCount: number } | null>;
+  readLocalLyrics: (audioPath: string) => Promise<string | null>;
+  searchOnlineMusic: (keyword: string) => Promise<OnlineMusicResult[]>;
+  resolveOnlineMusicStream: (track: OnlineMusicResult) => Promise<{ audioUrl: string; backupUrls: string[]; durationSec: number; qualityLabel: string }>;
+  fetchOnlineLyrics: (title: string, artist?: string) => Promise<string | null>;
+
+  // Notes & Screenshots
+  createNote: (input: CreateNoteInput) => Promise<MediaNote>;
+  deleteNote: (noteId: number) => Promise<void>;
+
+  // Content Sources
+  listSources: () => Promise<ContentSource[]>;
+  addSource: (source: Omit<ContentSource, 'id' | 'createdAt'>) => Promise<ContentSource>;
+  toggleSource: (id: number, enabled: boolean) => Promise<void>;
+  deleteSource: (id: number) => Promise<void>;
+
+  // Personalization, Settings & System
+  getSettings: () => Promise<AppSettings>;
+  updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>;
+  pickWallpaperImage: () => Promise<string | null>;
+  openDataFolder: () => Promise<void>;
+  openExternalUrl: (url: string) => Promise<void>;
+  toMediaUrl: (localPath: string | null) => string | null;
+}
+
+declare global {
+  interface Window {
+    kizuna: KizunaAPI;
+  }
+}

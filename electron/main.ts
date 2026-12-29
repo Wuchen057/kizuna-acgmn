@@ -1,0 +1,687 @@
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import JSZip from 'jszip';
+import { KizunaDatabase } from './db/database';
+import { fetchBangumiFullSubject, searchBangumiSubjects } from './services/bangumi';
+import {
+  fetchBilibiliDanmakuByCid,
+  fetchOnlineDanmakuAuto,
+  loadDanmakuFromFile,
+} from './services/danmaku';
+import {
+  AUDIO_EXTS,
+  loadLocalComicPages,
+  parseLocalNovel,
+  readTextSmartEncoding,
+  scanComicFolder,
+  scanMusicFolder,
+} from './services/localMedia';
+import {
+  downloadOnlineNovelVolume,
+  fetchSyncedLyricsOnline,
+  generateBiliLoginQr,
+  getMangaDexChapterPages,
+  getMangaDexChapters,
+  getOnlineNovelVolumes,
+  pollBiliLoginQr,
+  resolveOnlineMusicStreamUrl,
+  searchMangaDex,
+  searchOnlineAnimeAcrossSources,
+  searchOnlineMusicTracks,
+  searchOnlineNovels,
+} from './services/onlineSources';
+import type {
+  AnnualReportDimension,
+  ContentSource,
+  CreateManualMediaInput,
+  CreateNoteInput,
+  DanmakuMode,
+  LastPlayState,
+  MediaStatus,
+  MediaType,
+  OnlineAnimeEpisode,
+  OnlineMusicResult,
+  UpdateEpisodeInput,
+  UpdateMediaInput,
+  UserPreferences,
+} from '../shared/types';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'kizuna-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      bypassCSP: true,
+    },
+  },
+]);
+
+let mainWindow: BrowserWindow | null = null;
+let db: KizunaDatabase;
+let dataDir: string;
+let dbPath: string;
+let cacheDir: string;
+let screenshotsDir: string;
+let wallpapersDir: string;
+let novelsCacheDir: string;
+
+const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi']);
+
+// Small in-memory zip cache so CBZ/EPUB image streaming is instant
+const zipCache = new Map<string, { zip: JSZip; lastUsed: number }>();
+
+async function getCachedZip(archivePath: string): Promise<JSZip> {
+  const existing = zipCache.get(archivePath);
+  if (existing) {
+    existing.lastUsed = Date.now();
+    return existing.zip;
+  }
+  const buf = fs.readFileSync(archivePath);
+  const zip = await JSZip.loadAsync(buf);
+  zipCache.set(archivePath, { zip, lastUsed: Date.now() });
+  if (zipCache.size > 6) {
+    let oldestKey = '';
+    let oldestTs = Infinity;
+    for (const [k, v] of zipCache.entries()) {
+      if (v.lastUsed < oldestTs) {
+        oldestTs = v.lastUsed;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) zipCache.delete(oldestKey);
+  }
+  return zip;
+}
+
+function getMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska',
+    '.mov': 'video/quicktime',
+    '.avi': 'video/x-msvideo',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.avif': 'image/avif',
+    '.bmp': 'image/bmp',
+    '.mp3': 'audio/mpeg',
+    '.flac': 'audio/flac',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+    '.aac': 'audio/aac',
+    '.opus': 'audio/opus',
+  };
+  return map[ext] ?? 'application/octet-stream';
+}
+
+function extractEpisodeNumber(fileName: string): number | null {
+  const cleaned = fileName
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^\)]*\)/g, ' ')
+    .replace(/(?:1080|720|2160|480)[pi]/gi, ' ')
+    .replace(/x26[45]|h\.?26[45]|10bit|8bit|aac|flac|hevc/gi, ' ');
+
+  const patterns = [
+    /(?:S\d{1,2}E)(\d{1,3})/i,
+    /(?:EP?|第)\s*0*(\d{1,3})(?:\s*[话集話])?/i,
+    /(?:[-_\s])0*(\d{1,3})(?:\s*(?:v\d)?\s*\.[a-z0-9]+$)/i,
+    /\b0*(\d{1,3})\b/,
+  ];
+
+  for (const re of patterns) {
+    const match = cleaned.match(re);
+    if (match?.[1]) {
+      const num = Number(match[1]);
+      if (num > 0 && num < 2000) return num;
+    }
+  }
+  return null;
+}
+
+function registerMediaProtocol(): void {
+  protocol.handle('kizuna-media', async (request) => {
+    try {
+      const url = new URL(request.url);
+
+      // Mode 0: Main-process media proxy powered by Electron net.fetch (Chromium HTTP/2 + Windows system proxy!)
+      if (url.hostname === 'proxy') {
+        const target = url.searchParams.get('url');
+        if (!target || !/^https?:\/\//i.test(target)) {
+          return new Response('Invalid proxy url', { status: 400 });
+        }
+        const ref = url.searchParams.get('ref');
+        const ua = url.searchParams.get('ua') || 'Kizuna-ACGMN-Desktop/0.4.0';
+        const forwardHeaders: Record<string, string> = { 'User-Agent': ua };
+        if (ref) forwardHeaders.Referer = ref;
+        const rangeHeader = request.headers.get('range');
+        if (rangeHeader) forwardHeaders.Range = rangeHeader;
+
+        let upstream: Response | null = null;
+        let lastErr: unknown;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            upstream = await net.fetch(target, { headers: forwardHeaders });
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (!upstream) {
+          return new Response(`Proxy upstream error: ${String(lastErr)}`, { status: 502 });
+        }
+
+        const respHeaders = new Headers();
+        const copyKeys = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control'];
+        for (const k of copyKeys) {
+          const v = upstream.headers.get(k);
+          if (v) respHeaders.set(k, v);
+        }
+        respHeaders.set('Access-Control-Allow-Origin', '*');
+
+        return new Response(upstream.body, {
+          status: upstream.status,
+          headers: respHeaders,
+        });
+      }
+
+      // Mode 1: Stream image/asset straight from a .cbz/.zip/.epub archive
+      if (url.hostname === 'zip') {
+        const archive = url.searchParams.get('archive');
+        const entry = url.searchParams.get('entry');
+        if (!archive || !entry) return new Response('Missing archive or entry', { status: 400 });
+        const resolvedArchive = path.resolve(archive);
+        if (!fs.existsSync(resolvedArchive)) return new Response('Archive not found', { status: 404 });
+
+        const zip = await getCachedZip(resolvedArchive);
+        const file = zip.file(entry) ?? zip.file(decodeURIComponent(entry));
+        if (!file) return new Response('Zip entry not found', { status: 404 });
+
+        const buf = await file.async('nodebuffer');
+        return new Response(new Uint8Array(buf), {
+          status: 200,
+          headers: {
+            'Content-Type': getMimeType(entry),
+            'Content-Length': String(buf.length),
+            'Cache-Control': 'public, max-age=3600',
+          },
+        });
+      }
+
+      // Mode 2: Local file with full HTTP Range streaming (video / audio / images)
+      const rawPath = url.searchParams.get('path');
+      if (!rawPath) return new Response('Missing path', { status: 400 });
+      const filePath = path.resolve(rawPath);
+      if (!fs.existsSync(filePath)) return new Response('File not found', { status: 404 });
+
+      const stat = fs.statSync(filePath);
+      const fileSize = stat.size;
+      const mimeType = getMimeType(filePath);
+      const rangeHeader = request.headers.get('range');
+
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+        const start = match?.[1] ? Number(match[1]) : 0;
+        const end = match?.[2] ? Math.min(Number(match[2]), fileSize - 1) : fileSize - 1;
+        if (start >= fileSize || end >= fileSize || start > end) {
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` },
+          });
+        }
+        const chunkSize = end - start + 1;
+        const nodeStream = fs.createReadStream(filePath, { start, end });
+        const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+        return new Response(webStream, {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(chunkSize),
+            'Content-Type': mimeType,
+          },
+        });
+      }
+
+      const nodeStream = fs.createReadStream(filePath);
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          'Content-Length': String(fileSize),
+          'Accept-Ranges': 'bytes',
+          'Content-Type': mimeType,
+        },
+      });
+    } catch (err) {
+      return new Response(`Media stream error: ${String(err)}`, { status: 500 });
+    }
+  });
+}
+
+function registerIpcHandlers(): void {
+  // Dashboard & Analytics
+  ipcMain.handle('dashboard:stats', () => db.getDashboardStats());
+  ipcMain.handle('analytics:annual', (_e, year?: number | 'all', dimension?: AnnualReportDimension) =>
+    db.getAnnualReport(year ?? 'all', dimension ?? 'watched'),
+  );
+
+  // Library CRUD
+  ipcMain.handle(
+    'media:list',
+    (_e, filter?: { mediaType?: MediaType; status?: MediaStatus | 'all'; query?: string }) => db.listMedia(filter),
+  );
+  ipcMain.handle('media:detail', (_e, id: number) => db.getMediaDetail(id));
+  ipcMain.handle('media:create-manual', (_e, input: CreateManualMediaInput) => db.createManualMedia(input));
+  ipcMain.handle('media:update', (_e, input: UpdateMediaInput) => db.updateMedia(input));
+  ipcMain.handle('media:save-play-state', (_e, mediaId: number, state: LastPlayState) =>
+    db.savePlayState(mediaId, state),
+  );
+  ipcMain.handle('media:delete', (_e, id: number) => db.deleteMedia(id));
+
+  // Bangumi Metadata
+  ipcMain.handle('bangumi:search', (_e, query: string, mediaType: MediaType) =>
+    searchBangumiSubjects(query, mediaType),
+  );
+  ipcMain.handle(
+    'bangumi:import',
+    async (_e, bangumiId: number, mediaType: MediaType, initialStatus?: MediaStatus) => {
+      const full = await fetchBangumiFullSubject(bangumiId, mediaType, cacheDir);
+      return db.upsertFromBangumi({ ...full, initialStatus });
+    },
+  );
+  ipcMain.handle('bangumi:refresh', async (_e, mediaId: number) => {
+    const existing = db.getMediaById(mediaId);
+    if (!existing?.bangumiId) throw new Error('该作品未绑定 Bangumi 条目 ID');
+    const full = await fetchBangumiFullSubject(existing.bangumiId, existing.mediaType, cacheDir);
+    db.upsertFromBangumi(full);
+    return db.getMediaDetail(mediaId);
+  });
+
+  // Episodes & Anime Video Binding
+  ipcMain.handle('episode:update', (_e, input: UpdateEpisodeInput) => db.updateEpisode(input));
+  ipcMain.handle(
+    'episode:add',
+    (_e, mediaId: number, title: string, localPath?: string | null, streamUrl?: string | null) =>
+      db.addEpisode(mediaId, title, localPath ?? null, streamUrl ?? null),
+  );
+  ipcMain.handle('episode:pick-video', async (_e, episodeId: number) => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      title: '选择本地视频文件',
+      properties: ['openFile'],
+      filters: [
+        { name: '视频文件', extensions: ['mp4', 'mkv', 'webm', 'mov', 'm4v', 'avi'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return db.updateEpisode({ id: episodeId, localPath: result.filePaths[0] });
+  });
+
+  ipcMain.handle('media:bind-folder', async (_e, mediaId: number) => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      title: '选择本地动画文件夹（自动按集数匹配）',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const folderPath = result.filePaths[0];
+    const entries = fs.readdirSync(folderPath, { withFileTypes: true });
+    const videoFiles = entries
+      .filter((e) => e.isFile() && VIDEO_EXTS.has(path.extname(e.name).toLowerCase()))
+      .map((e) => ({
+        fileName: e.name,
+        filePath: path.join(folderPath, e.name),
+        episodeNumber: extractEpisodeNumber(e.name),
+      }))
+      .sort((a, b) => {
+        if (a.episodeNumber != null && b.episodeNumber != null) return a.episodeNumber - b.episodeNumber;
+        return a.fileName.localeCompare(b.fileName, undefined, { numeric: true });
+      });
+
+    const matchedCount = db.bindFilesToMedia(mediaId, folderPath, videoFiles);
+    return { matchedCount, folderPath };
+  });
+
+  // Online Anime Search & Line Binding
+  ipcMain.handle('online:anime-search', (_e, keyword: string) =>
+    searchOnlineAnimeAcrossSources(keyword, db.listSources()),
+  );
+  ipcMain.handle('online:anime-bind-line', (_e, mediaId: number, episodes: OnlineAnimeEpisode[]) =>
+    db.bindOnlineAnimeLine(mediaId, episodes),
+  );
+
+  // Danmaku Engine
+  ipcMain.handle('danmaku:local-list', (_e, mediaId: number, episodeNumber: number) =>
+    db.getLocalDanmaku(mediaId, episodeNumber),
+  );
+  ipcMain.handle(
+    'danmaku:send',
+    (
+      _e,
+      input: {
+        mediaId: number;
+        episodeNumber: number;
+        time: number;
+        mode: DanmakuMode;
+        color: string;
+        text: string;
+      },
+    ) => db.insertDanmaku(input),
+  );
+  ipcMain.handle('danmaku:fetch-bili', (_e, cid: string) => fetchBilibiliDanmakuByCid(cid));
+  ipcMain.handle('danmaku:fetch-online', (_e, keyword: string, episodeNumber: number) =>
+    fetchOnlineDanmakuAuto(keyword, episodeNumber, db.getPreferences()),
+  );
+  ipcMain.handle('danmaku:pick-file', async () => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      title: '导入本地弹幕文件（支持 B站 XML / 弹弹play JSON）',
+      properties: ['openFile'],
+      filters: [{ name: '弹幕文件', extensions: ['xml', 'json'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return loadDanmakuFromFile(result.filePaths[0]);
+  });
+
+  // Comic Reader (Local CBZ/Folder + Online MangaDex)
+  ipcMain.handle('comic:bind-local', async (_e, mediaId: number, mode: 'folder' | 'archive') => {
+    if (mode === 'folder') {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        title: '选择本地漫画文件夹（自动识别分话子目录或 CBZ 压缩包）',
+        properties: ['openDirectory'],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+      const chapters = scanComicFolder(result.filePaths[0]);
+      const addedCount = db.appendMediaUnits(mediaId, chapters, result.filePaths[0]);
+      return { addedCount };
+    } else {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        title: '选择本地漫画包 (.cbz / .zip)',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '漫画压缩包', extensions: ['cbz', 'zip'] }],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+      const units = result.filePaths.map((p) => ({
+        title: path.basename(p, path.extname(p)),
+        localPath: p,
+      }));
+      const addedCount = db.appendMediaUnits(mediaId, units);
+      return { addedCount };
+    }
+  });
+  ipcMain.handle('comic:load-local-pages', (_e, localPath: string) => loadLocalComicPages(localPath));
+  ipcMain.handle('comic:online-search', (_e, keyword: string) => searchMangaDex(keyword));
+  ipcMain.handle('comic:online-chapters', (_e, mangaId: string) => getMangaDexChapters(mangaId));
+  ipcMain.handle('comic:online-pages', (_e, chapterId: string, dataSaver?: boolean) =>
+    getMangaDexChapterPages(chapterId, dataSaver ?? true),
+  );
+
+  // Light Novel Reader (Local EPUB / TXT + Online Search & Reader)
+  ipcMain.handle('novel:pick-files', async (_e, mediaId: number) => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      title: '导入本地轻小说文件 (.epub / .txt)',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '轻小说 / 电子书', extensions: ['epub', 'txt'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const units = result.filePaths.map((p) => ({
+      title: path.basename(p, path.extname(p)),
+      localPath: p,
+    }));
+    const addedCount = db.appendMediaUnits(mediaId, units);
+    return { addedCount };
+  });
+  ipcMain.handle('novel:load-local', (_e, filePath: string) => parseLocalNovel(filePath));
+  ipcMain.handle('novel:online-search', (_e, keyword: string) => searchOnlineNovels(keyword));
+  ipcMain.handle('novel:online-volumes', (_e, novelId: string) => getOnlineNovelVolumes(novelId, novelsCacheDir));
+  ipcMain.handle('novel:online-download-volume', (_e, novelId: string, volumeFile: string) =>
+    downloadOnlineNovelVolume(novelId, volumeFile, novelsCacheDir),
+  );
+
+  // Bilibili Account QR Login
+  ipcMain.handle('bili:qr-generate', () => generateBiliLoginQr());
+  ipcMain.handle('bili:qr-poll', async (_e, qrcodeKey: string) => {
+    const res = await pollBiliLoginQr(qrcodeKey);
+    if (res.status === 'success' && res.sessdata) {
+      db.updatePreferences({
+        biliSessdata: res.sessdata,
+        biliUserName: res.userName || 'B站用户',
+        biliUserAvatar: res.userAvatar || '',
+      });
+    }
+    return {
+      status: res.status,
+      message: res.message,
+      userName: res.userName,
+      userAvatar: res.userAvatar,
+    };
+  });
+  ipcMain.handle('bili:logout', () =>
+    db.updatePreferences({ biliSessdata: '', biliUserName: '', biliUserAvatar: '' }),
+  );
+
+  // Music Player (Local FLAC/MP3/LRC + Bilibili Full Audio + Netease Bilingual Lyrics)
+  ipcMain.handle('music:bind-local', async (_e, mediaId: number, mode: 'folder' | 'files') => {
+    if (mode === 'folder') {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        title: '选择本地音乐/OST 文件夹',
+        properties: ['openDirectory'],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+      const tracks = scanMusicFolder(result.filePaths[0]);
+      const addedCount = db.appendMediaUnits(
+        mediaId,
+        tracks.map((t) => ({ title: t.title, localPath: t.localPath })),
+        result.filePaths[0],
+      );
+      return { addedCount };
+    } else {
+      const result = await dialog.showOpenDialog(mainWindow!, {
+        title: '选择本地音频文件 (.flac / .mp3 / .wav / .m4a)',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '音频文件', extensions: ['flac', 'mp3', 'wav', 'm4a', 'ogg', 'aac', 'opus'] }],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+      const units = result.filePaths
+        .filter((p) => AUDIO_EXTS.has(path.extname(p).toLowerCase()))
+        .map((p) => ({ title: path.basename(p, path.extname(p)), localPath: p }));
+      const addedCount = db.appendMediaUnits(mediaId, units);
+      return { addedCount };
+    }
+  });
+  ipcMain.handle('music:read-local-lrc', (_e, audioPath: string) => {
+    const dir = path.dirname(audioPath);
+    const base = path.basename(audioPath, path.extname(audioPath));
+    const lrcPath = path.join(dir, `${base}.lrc`);
+    if (!fs.existsSync(lrcPath)) return null;
+    return readTextSmartEncoding(lrcPath);
+  });
+  ipcMain.handle('music:online-search', (_e, keyword: string) =>
+    searchOnlineMusicTracks(keyword, db.getPreferences().biliSessdata),
+  );
+  ipcMain.handle('music:resolve-stream', (_e, track: OnlineMusicResult) =>
+    resolveOnlineMusicStreamUrl(track, db.getPreferences().biliSessdata),
+  );
+  ipcMain.handle('music:online-lyrics', (_e, title: string, artist?: string) =>
+    fetchSyncedLyricsOnline(title, artist ?? ''),
+  );
+
+  // Notes & Screenshots
+  ipcMain.handle('note:create', (_e, input: CreateNoteInput) => {
+    let savedImagePath: string | null = null;
+    if (input.imageDataUrl && input.imageDataUrl.startsWith('data:image/')) {
+      fs.mkdirSync(screenshotsDir, { recursive: true });
+      const match = input.imageDataUrl.match(/^data:image\/(\w+);base64,(.+)$/);
+      if (match) {
+        const ext = match[1] === 'jpeg' ? 'jpg' : match[1];
+        const fileName = `shot_${input.mediaId}_${Date.now()}.${ext}`;
+        savedImagePath = path.join(screenshotsDir, fileName);
+        fs.writeFileSync(savedImagePath, Buffer.from(match[2], 'base64'));
+      }
+    }
+    return db.createNote({
+      mediaId: input.mediaId,
+      episodeNumber: input.episodeNumber ?? null,
+      content: input.content,
+      imagePath: savedImagePath,
+      timestampSec: input.timestampSec ?? null,
+    });
+  });
+  ipcMain.handle('note:delete', (_e, noteId: number) => db.deleteNote(noteId));
+
+  // Content Sources
+  ipcMain.handle('sources:list', () => db.listSources());
+  ipcMain.handle('sources:add', (_e, source: Omit<ContentSource, 'id' | 'createdAt'>) => db.addSource(source));
+  ipcMain.handle('sources:toggle', (_e, id: number, enabled: boolean) => db.toggleSource(id, enabled));
+  ipcMain.handle('sources:delete', (_e, id: number) => db.deleteSource(id));
+
+  // Settings & Wallpaper Personalization
+  ipcMain.handle('settings:get', () => ({
+    dataDir,
+    dbPath,
+    cacheDir,
+    screenshotsDir,
+    preferences: db.getPreferences(),
+  }));
+  ipcMain.handle('settings:update-prefs', (_e, patch: Partial<UserPreferences>) => db.updatePreferences(patch));
+  ipcMain.handle('settings:pick-wallpaper', async () => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      title: '选择自定义二次元壁纸图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    fs.mkdirSync(wallpapersDir, { recursive: true });
+    const src = result.filePaths[0];
+    const dest = path.join(wallpapersDir, `wallpaper_${Date.now()}${path.extname(src)}`);
+    fs.copyFileSync(src, dest);
+    db.updatePreferences({ wallpaperMode: 'custom', wallpaperCustomPath: dest });
+    return dest;
+  });
+
+  ipcMain.handle('settings:open-data-folder', async () => {
+    await shell.openPath(dataDir);
+  });
+  ipcMain.handle('system:open-external', async (_e, url: string) => {
+    if (/^https?:\/\//i.test(url)) await shell.openExternal(url);
+  });
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1420,
+    height: 900,
+    minWidth: 1060,
+    minHeight: 700,
+    backgroundColor: '#0b0d14',
+    title: 'Kizuna — 个人 ACGMN 二次元基地',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#0b0d14',
+      symbolColor: '#cbd5e1',
+      height: 38,
+    },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: false,
+    },
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    mainWindow.loadURL(devServerUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(async () => {
+  dataDir = path.join(app.getPath('userData'), 'kizuna-data');
+  dbPath = path.join(dataDir, 'kizuna.sqlite');
+  cacheDir = path.join(dataDir, 'cache', 'covers');
+  screenshotsDir = path.join(dataDir, 'screenshots');
+  wallpapersDir = path.join(dataDir, 'wallpapers');
+  novelsCacheDir = path.join(dataDir, 'novels');
+
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.mkdirSync(screenshotsDir, { recursive: true });
+  fs.mkdirSync(wallpapersDir, { recursive: true });
+  fs.mkdirSync(novelsCacheDir, { recursive: true });
+
+  db = new KizunaDatabase(dbPath);
+  await db.init();
+
+  registerMediaProtocol();
+
+  // Network Header Sanitizer:
+  // 1) Strip file:///localhost Origin/Referer on external M3U8 CDNs
+  // 2) Inject Bilibili Referer directly on bilivideo.com / akamaized.net so <audio> streams directly with zero proxy latency!
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['http://*/*', 'https://*/*'] },
+    (details, callback) => {
+      const headers = { ...details.requestHeaders };
+      const reqUrl = details.url;
+      if (!reqUrl.startsWith('http://localhost') && !reqUrl.startsWith('http://127.0.0.1')) {
+        if (reqUrl.includes('bilivideo.com') || reqUrl.includes('akamaized.net') || reqUrl.includes('hdslb.com')) {
+          headers.Referer = 'https://www.bilibili.com/';
+          headers['User-Agent'] =
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+          delete headers.Origin;
+          delete headers.origin;
+        } else if (reqUrl.includes('mangadex.network') || reqUrl.includes('mangadex.org')) {
+          delete headers.Referer;
+          delete headers.referer;
+          headers['User-Agent'] = 'Kizuna-ACGMN-Desktop/0.4.0';
+        } else {
+          const ref = headers.Referer || headers.referer || '';
+          if (ref.startsWith('file://') || ref.startsWith('http://localhost')) {
+            delete headers.Referer;
+            delete headers.referer;
+          }
+          const origin = headers.Origin || headers.origin || '';
+          if (origin === 'null' || origin.startsWith('file://') || origin.startsWith('http://localhost')) {
+            delete headers.Origin;
+            delete headers.origin;
+          }
+        }
+      }
+      callback({ requestHeaders: headers });
+    },
+  );
+
+  // Ensure CORS headers allow Web Audio API spectrum visualizer on direct Bilibili streams
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: ['https://*.bilivideo.com/*', 'https://*.akamaized.net/*'] },
+    (details, callback) => {
+      const responseHeaders = { ...(details.responseHeaders ?? {}) };
+      responseHeaders['Access-Control-Allow-Origin'] = ['*'];
+      callback({ responseHeaders });
+    },
+  );
+
+  registerIpcHandlers();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
