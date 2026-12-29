@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, session, shell } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -18,6 +19,7 @@ import {
   scanComicFolder,
   scanMusicFolder,
 } from './services/localMedia';
+import { ensureAnime4kShaders, getMpvStatus, launchMpvWithIpc } from './services/mpvPlayer';
 import {
   downloadOnlineNovelVolume,
   fetchSyncedLyricsOnline,
@@ -66,9 +68,11 @@ let db: KizunaDatabase;
 let dataDir: string;
 let dbPath: string;
 let cacheDir: string;
+let thumbsDir: string;
 let screenshotsDir: string;
 let wallpapersDir: string;
 let novelsCacheDir: string;
+let shadersDir: string;
 
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi']);
 
@@ -192,6 +196,44 @@ function registerMediaProtocol(): void {
         return new Response(upstream.body, {
           status: upstream.status,
           headers: respHeaders,
+        });
+      }
+
+      // Mode 0.5: Lazy native C++ Thumbnail Generator (shrinks 1MB posters into ~25KB GPU-friendly thumbnails!)
+      if (url.hostname === 'thumb') {
+        const rawPath = url.searchParams.get('path');
+        const reqW = Math.max(120, Math.min(720, Number(url.searchParams.get('w') || 360)));
+        if (!rawPath) return new Response('Missing path', { status: 400 });
+        const filePath = path.resolve(rawPath);
+        if (!fs.existsSync(filePath)) return new Response('File not found', { status: 404 });
+
+        const hash = crypto.createHash('md5').update(`${filePath}_${reqW}`).digest('hex');
+        const thumbPath = path.join(thumbsDir, `${hash}_${reqW}.jpg`);
+
+        if (!fs.existsSync(thumbPath)) {
+          try {
+            const img = nativeImage.createFromPath(filePath);
+            if (!img.isEmpty()) {
+              const size = img.getSize();
+              const resized = size.width > reqW ? img.resize({ width: reqW, quality: 'good' }) : img;
+              const jpgBuf = resized.toJPEG(82);
+              fs.mkdirSync(thumbsDir, { recursive: true });
+              fs.writeFileSync(thumbPath, jpgBuf);
+            }
+          } catch {
+            // Fallback to original file below
+          }
+        }
+
+        const servePath = fs.existsSync(thumbPath) ? thumbPath : filePath;
+        const buf = fs.readFileSync(servePath);
+        return new Response(new Uint8Array(buf), {
+          status: 200,
+          headers: {
+            'Content-Type': fs.existsSync(thumbPath) ? 'image/jpeg' : getMimeType(filePath),
+            'Content-Length': String(buf.length),
+            'Cache-Control': 'public, max-age=86400',
+          },
         });
       }
 
@@ -544,14 +586,131 @@ function registerIpcHandlers(): void {
   ipcMain.handle('sources:toggle', (_e, id: number, enabled: boolean) => db.toggleSource(id, enabled));
   ipcMain.handle('sources:delete', (_e, id: number) => db.deleteSource(id));
 
+  // MPV External Engine & Anime4K Shaders
+  ipcMain.handle('mpv:status', () => getMpvStatus(db.getPreferences(), shadersDir));
+  ipcMain.handle('mpv:pick-exe', async () => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      title: '选择本地 mpv.exe 可执行文件',
+      properties: ['openFile'],
+      filters:
+        process.platform === 'win32'
+          ? [{ name: 'MPV 可执行文件', extensions: ['exe'] }]
+          : [{ name: 'All Files', extensions: ['*'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const chosen = result.filePaths[0];
+    db.updatePreferences({ mpvPath: chosen });
+    return chosen;
+  });
+  ipcMain.handle('mpv:open-shaders', async () => {
+    ensureAnime4kShaders(shadersDir);
+    await shell.openPath(shadersDir);
+  });
+  ipcMain.handle(
+    'mpv:launch',
+    (
+      _e,
+      input: {
+        mediaId: number;
+        episodeId: number | null;
+        episodeNumber: number;
+        title: string;
+        target: string;
+        startSec: number;
+      },
+    ) => {
+      const prefs = db.getPreferences();
+      let lastDbWrite = 0;
+      return launchMpvWithIpc(
+        {
+          target: input.target,
+          title: input.title,
+          startSec: input.startSec,
+          prefs,
+          shaderDir: shadersDir,
+        },
+        {
+          onProgress: (positionSec, durationSec, finished) => {
+            const now = Date.now();
+            if (!finished && now - lastDbWrite < 5000) return;
+            lastDbWrite = now;
+            const isOnline = /^https?:\/\//i.test(input.target);
+            db.savePlayState(input.mediaId, {
+              kind: 'anime',
+              episodeId: input.episodeId,
+              episodeNumber: input.episodeNumber,
+              episodeTitle: input.title,
+              sourceMode: isOnline ? 'online_override' : 'local',
+              streamUrl: isOnline ? input.target : null,
+              overrideTitle: isOnline ? input.title : null,
+              positionSec: Math.floor(positionSec),
+              durationSec: Math.floor(durationSec),
+              updatedAt: new Date().toISOString(),
+            });
+            if (input.episodeId && input.episodeId > 0) {
+              db.updateEpisode({
+                id: input.episodeId,
+                lastPositionSec: Math.floor(positionSec),
+                ...(finished ? { watched: true } : {}),
+              });
+            }
+            mainWindow?.webContents.send('mpv:progress', {
+              mediaId: input.mediaId,
+              episodeNumber: input.episodeNumber,
+              positionSec: Math.floor(positionSec),
+              durationSec: Math.floor(durationSec),
+              finished,
+            });
+          },
+        },
+      );
+    },
+  );
+
+  ipcMain.handle('thumbs:clear', () => {
+    let cleared = 0;
+    if (fs.existsSync(thumbsDir)) {
+      for (const f of fs.readdirSync(thumbsDir)) {
+        try {
+          fs.rmSync(path.join(thumbsDir, f), { force: true });
+          cleared++;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return { cleared };
+  });
+
   // Settings & Wallpaper Personalization
-  ipcMain.handle('settings:get', () => ({
-    dataDir,
-    dbPath,
-    cacheDir,
-    screenshotsDir,
-    preferences: db.getPreferences(),
-  }));
+  ipcMain.handle('settings:get', () => {
+    let thumbCount = 0;
+    let thumbBytes = 0;
+    if (fs.existsSync(thumbsDir)) {
+      for (const f of fs.readdirSync(thumbsDir)) {
+        try {
+          const st = fs.statSync(path.join(thumbsDir, f));
+          if (st.isFile()) {
+            thumbCount++;
+            thumbBytes += st.size;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return {
+      dataDir,
+      dbPath,
+      dbEngine: db.engineName,
+      cacheDir,
+      thumbsDir,
+      thumbCount,
+      thumbSizeMB: Math.round((thumbBytes / (1024 * 1024)) * 100) / 100,
+      screenshotsDir,
+      preferences: db.getPreferences(),
+    };
+  });
   ipcMain.handle('settings:update-prefs', (_e, patch: Partial<UserPreferences>) => db.updatePreferences(patch));
   ipcMain.handle('settings:pick-wallpaper', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
@@ -614,14 +773,18 @@ app.whenReady().then(async () => {
   dataDir = path.join(app.getPath('userData'), 'kizuna-data');
   dbPath = path.join(dataDir, 'kizuna.sqlite');
   cacheDir = path.join(dataDir, 'cache', 'covers');
+  thumbsDir = path.join(dataDir, 'cache', 'thumbs');
   screenshotsDir = path.join(dataDir, 'screenshots');
   wallpapersDir = path.join(dataDir, 'wallpapers');
   novelsCacheDir = path.join(dataDir, 'novels');
+  shadersDir = path.join(dataDir, 'shaders');
 
   fs.mkdirSync(cacheDir, { recursive: true });
+  fs.mkdirSync(thumbsDir, { recursive: true });
   fs.mkdirSync(screenshotsDir, { recursive: true });
   fs.mkdirSync(wallpapersDir, { recursive: true });
   fs.mkdirSync(novelsCacheDir, { recursive: true });
+  ensureAnime4kShaders(shadersDir);
 
   db = new KizunaDatabase(dbPath);
   await db.init();
@@ -680,6 +843,10 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  db?.close();
 });
 
 app.on('window-all-closed', () => {

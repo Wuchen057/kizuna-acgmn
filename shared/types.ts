@@ -328,6 +328,18 @@ export interface UserPreferences {
   biliSessdata: string;
   biliUserName: string;
   biliUserAvatar: string;
+  mpvPath: string;
+  preferMpvForLocal: boolean;
+  mpvHardwareDecode: boolean;
+  mpvAnime4K: boolean;
+}
+
+export interface MpvStatusInfo {
+  installed: boolean;
+  resolvedPath: string | null;
+  version: string | null;
+  shaderDir: string;
+  shaderCount: number;
 }
 
 export type AnnualReportDimension = 'watched' | 'release';
@@ -356,7 +368,11 @@ export interface AnnualReportData {
 export interface AppSettings {
   dataDir: string;
   dbPath: string;
+  dbEngine: string;
   cacheDir: string;
+  thumbsDir: string;
+  thumbCount: number;
+  thumbSizeMB: number;
   screenshotsDir: string;
   preferences: UserPreferences;
 }
@@ -488,6 +504,23 @@ export interface KizunaAPI {
   toggleSource: (id: number, enabled: boolean) => Promise<void>;
   deleteSource: (id: number) => Promise<void>;
 
+  // Performance, MPV Engine & Thumbnails
+  getMpvStatus: () => Promise<MpvStatusInfo>;
+  pickMpvExecutable: () => Promise<string | null>;
+  openShadersFolder: () => Promise<void>;
+  launchMpvPlayback: (input: {
+    mediaId: number;
+    episodeId: number | null;
+    episodeNumber: number;
+    title: string;
+    target: string;
+    startSec: number;
+  }) => Promise<{ launched: boolean; message: string }>;
+  onMpvProgress: (
+    cb: (payload: { mediaId: number; episodeNumber: number; positionSec: number; durationSec: number; finished: boolean }) => void,
+  ) => () => void;
+  clearThumbCache: () => Promise<{ cleared: number }>;
+
   // Personalization, Settings & System
   getSettings: () => Promise<AppSettings>;
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>;
@@ -495,6 +528,7 @@ export interface KizunaAPI {
   openDataFolder: () => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   toMediaUrl: (localPath: string | null) => string | null;
+  toThumbUrl: (localPath: string | null, width?: number) => string | null;
 }
 
 declare global {

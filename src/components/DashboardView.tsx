@@ -12,7 +12,7 @@ import {
   Tv,
 } from 'lucide-react';
 import type { DashboardStats, LastPlayState, MediaEpisode, MediaItem, MediaType } from '@shared/types';
-import { formatTime, MEDIA_TYPE_META, resolveCoverSrc } from '@/lib/constants';
+import { formatTime, MEDIA_TYPE_META, resolveThumbSrc } from '@/lib/constants';
 
 function describePlayState(ps: LastPlayState | null): string | null {
   if (!ps) return null;
@@ -187,7 +187,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {stats.continueWatching.map(({ media, nextEpisode }) => {
-              const cover = resolveCoverSrc(media);
+              const cover = resolveThumbSrc(media, 280);
               const meta = MEDIA_TYPE_META[media.mediaType];
               const resumeText = describePlayState(media.lastPlayState);
               const canResume = Boolean(media.lastPlayState) || Boolean(nextEpisode && (nextEpisode.localPath || nextEpisode.streamUrl));
@@ -262,7 +262,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {stats.recentItems.map((item) => {
-              const cover = resolveCoverSrc(item);
+              const cover = resolveThumbSrc(item, 320);
               const meta = MEDIA_TYPE_META[item.mediaType];
               return (
                 <button

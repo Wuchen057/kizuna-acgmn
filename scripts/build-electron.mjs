@@ -14,7 +14,7 @@ const mainOptions = {
   target: 'node22',
   format: 'cjs',
   outfile: path.join(rootDir, 'dist-electron/main.cjs'),
-  external: ['electron', 'sql.js'],
+  external: ['electron', 'sql.js', 'node:sqlite'],
   sourcemap: true,
 };
 

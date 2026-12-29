@@ -39,6 +39,10 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   biliSessdata: '',
   biliUserName: '',
   biliUserAvatar: '',
+  mpvPath: '',
+  preferMpvForLocal: false,
+  mpvHardwareDecode: true,
+  mpvAnime4K: true,
 };
 
 function parseReleaseInfo(releaseDate: string): { year: number | null; season: string | null } {
@@ -67,9 +71,23 @@ function todayDateKey(iso?: string): string {
   return (iso || new Date().toISOString()).slice(0, 10);
 }
 
+interface NativeDatabaseLike {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => {
+    all: (...params: unknown[]) => Array<Record<string, unknown>>;
+    get: (...params: unknown[]) => Record<string, unknown> | undefined;
+    run: (...params: unknown[]) => { lastInsertRowid?: number | bigint };
+  };
+  close: () => void;
+}
+
 export class KizunaDatabase {
-  private db!: Database;
+  private nativeDb: NativeDatabaseLike | null = null;
+  private wasmDb: Database | null = null;
   private dbPath: string;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private dirty = false;
+  public engineName = 'unknown';
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
@@ -79,25 +97,50 @@ export class KizunaDatabase {
     const dir = path.dirname(this.dbPath);
     fs.mkdirSync(dir, { recursive: true });
 
-    const SQL = await initSqlJs({
-      locateFile: (file: string) => require.resolve(`sql.js/dist/${file}`),
-    });
-
-    if (fs.existsSync(this.dbPath)) {
-      const buffer = fs.readFileSync(this.dbPath);
-      this.db = new SQL.Database(buffer);
-    } else {
-      this.db = new SQL.Database();
+    // Prefer Node 22+ native C++ node:sqlite (incremental WAL disk writes, zero full-file export!)
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const nodeSqlite = require('node:sqlite') as { DatabaseSync: new (p: string) => NativeDatabaseLike };
+      if (nodeSqlite?.DatabaseSync) {
+        this.nativeDb = new nodeSqlite.DatabaseSync(this.dbPath);
+        this.nativeDb.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
+        this.engineName = 'node:sqlite (原生 C++ WAL 增量落盘)';
+      }
+    } catch {
+      this.nativeDb = null;
     }
 
-    this.db.run('PRAGMA foreign_keys = ON;');
+    // Fallback to sql.js with debounced persistence if native node:sqlite is unavailable
+    if (!this.nativeDb) {
+      const SQL = await initSqlJs({
+        locateFile: (file: string) => require.resolve(`sql.js/dist/${file}`),
+      });
+
+      if (fs.existsSync(this.dbPath)) {
+        const buffer = fs.readFileSync(this.dbPath);
+        this.wasmDb = new SQL.Database(buffer);
+      } else {
+        this.wasmDb = new SQL.Database();
+      }
+      this.wasmDb.run('PRAGMA foreign_keys = ON;');
+      this.engineName = 'sql.js (WASM 防抖批量落盘)';
+    }
+
     this.createSchema();
     this.seedDefaultSources();
-    this.persist();
+    this.flushSync();
+  }
+
+  private execRaw(sql: string): void {
+    if (this.nativeDb) {
+      this.nativeDb.exec(sql);
+    } else if (this.wasmDb) {
+      this.wasmDb.run(sql);
+    }
   }
 
   private createSchema(): void {
-    this.db.run(`
+    this.execRaw(`
       CREATE TABLE IF NOT EXISTS media_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         media_type TEXT NOT NULL,
@@ -214,7 +257,7 @@ export class KizunaDatabase {
     // Safe schema migration for existing databases: add last_play_state_json column if missing
     const cols = this.queryAll<{ name: string }>('PRAGMA table_info(media_items)');
     if (!cols.some((c) => c.name === 'last_play_state_json')) {
-      this.db.run('ALTER TABLE media_items ADD COLUMN last_play_state_json TEXT');
+      this.execRaw('ALTER TABLE media_items ADD COLUMN last_play_state_json TEXT');
     }
   }
 
@@ -261,15 +304,59 @@ export class KizunaDatabase {
     }
   }
 
+  /**
+   * Native node:sqlite writes incrementally via WAL directly on each statement (no-op here!).
+   * Fallback sql.js debounces full-buffer disk export by 1200ms to avoid UI stutters.
+   */
   private persist(): void {
-    const data = this.db.export();
+    if (this.nativeDb) return;
+    this.dirty = true;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.flushSync();
+    }, 1200);
+  }
+
+  public flushSync(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (this.nativeDb || !this.wasmDb || !this.dirty) return;
+    const data = this.wasmDb.export();
     const tmpPath = `${this.dbPath}.tmp`;
     fs.writeFileSync(tmpPath, Buffer.from(data));
     fs.renameSync(tmpPath, this.dbPath);
+    this.dirty = false;
+  }
+
+  public close(): void {
+    this.flushSync();
+    if (this.nativeDb) {
+      try {
+        this.nativeDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        this.nativeDb.close();
+      } catch {
+        // ignore close errors
+      }
+      this.nativeDb = null;
+    }
+    if (this.wasmDb) {
+      try {
+        this.wasmDb.close();
+      } catch {
+        // ignore
+      }
+      this.wasmDb = null;
+    }
   }
 
   private queryAll<T extends Record<string, unknown>>(sql: string, params: SqlValue[] = []): T[] {
-    const stmt = this.db.prepare(sql);
+    if (this.nativeDb) {
+      const stmt = this.nativeDb.prepare(sql);
+      return stmt.all(...params) as T[];
+    }
+    const stmt = this.wasmDb!.prepare(sql);
     stmt.bind(params);
     const rows: T[] = [];
     while (stmt.step()) {
@@ -280,12 +367,20 @@ export class KizunaDatabase {
   }
 
   private queryOne<T extends Record<string, unknown>>(sql: string, params: SqlValue[] = []): T | null {
+    if (this.nativeDb) {
+      const stmt = this.nativeDb.prepare(sql);
+      return (stmt.get(...params) as T | undefined) ?? null;
+    }
     const rows = this.queryAll<T>(sql, params);
     return rows[0] ?? null;
   }
 
   private run(sql: string, params: SqlValue[] = []): number {
-    this.db.run(sql, params);
+    if (this.nativeDb) {
+      const res = this.nativeDb.prepare(sql).run(...params);
+      return Number(res?.lastInsertRowid ?? 0);
+    }
+    this.wasmDb!.run(sql, params);
     const row = this.queryOne<{ id: number }>('SELECT last_insert_rowid() as id');
     return row?.id ?? 0;
   }

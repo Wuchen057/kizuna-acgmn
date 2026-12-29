@@ -54,7 +54,11 @@ interface MediaDetailViewProps {
   onRefresh: () => Promise<void>;
   onSelectMedia: (id: number) => void;
   onResumeLastState: () => void;
-  onPlayAnimeEpisode: (episode: MediaEpisode, directOverride?: { title: string; url: string } | null) => void;
+  onPlayAnimeEpisode: (
+    episode: MediaEpisode,
+    directOverride?: { title: string; url: string } | null,
+    forceMpv?: boolean,
+  ) => void;
   onOpenComicReader: (chapters: ComicReaderChapter[], initialIndex: number) => void;
   onOpenNovelReader: (source: NovelReaderSource) => void;
   onPlayMusicQueue: (tracks: MusicTrack[], startIndex: number) => void;
@@ -983,6 +987,16 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                 链接
                               </button>
                             </>
+                          )}
+
+                          {item.mediaType === 'anime' && hasSource && (
+                            <button
+                              onClick={() => onPlayAnimeEpisode(ep, null, true)}
+                              title="调用外部 MPV 内核播放（完美支持 MKV / ASS 特效字幕 / 10bit HEVC / Anime4K）"
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs text-emerald-300 font-medium cursor-pointer transition"
+                            >
+                              MPV
+                            </button>
                           )}
 
                           <button

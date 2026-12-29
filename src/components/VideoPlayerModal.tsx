@@ -707,6 +707,30 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
+            onClick={async () => {
+              const target = activeOverride?.url || currentEpisode.localPath || currentEpisode.streamUrl;
+              if (!target) return;
+              const startPos = videoRef.current?.currentTime ?? currentTime;
+              videoRef.current?.pause();
+              const res = await window.kizuna.launchMpvPlayback({
+                mediaId: media.id,
+                episodeId: currentEpisode.id > 0 ? currentEpisode.id : null,
+                episodeNumber: currentEpisode.number,
+                title: `${media.title} - ${activeOverride?.title || currentEpisode.titleCn || currentEpisode.title}`,
+                target,
+                startSec: startPos,
+              });
+              showToast(res.message);
+              if (res.launched) {
+                setTimeout(() => onClose(), 600);
+              }
+            }}
+            title="切换至本地 MPV 引擎（支持 ASS 特效字幕 / 10bit MKV / Anime4K 超分）"
+            className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/35 text-xs text-emerald-200 font-medium cursor-pointer transition"
+          >
+            MPV 硬解
+          </button>
+          <button
             onClick={() => {
               const next = drawer === 'sources' ? 'none' : 'sources';
               setDrawer(next);

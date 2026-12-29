@@ -1,11 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Edit3, Play, Plus, Search, SlidersHorizontal, Sparkles, Star, Trash2 } from 'lucide-react';
 import type { MediaItem, MediaStatus, MediaType } from '@shared/types';
 import {
   getStatusLabel,
   getStatusMeta,
   MEDIA_TYPE_META,
-  resolveCoverSrc,
+  resolveThumbSrc,
   STATUS_OPTIONS,
 } from '@/lib/constants';
 import { EditMediaModal } from '@/components/EditMediaModal';
@@ -19,6 +19,20 @@ interface PosterWallViewProps {
   onOpenAddModal: (defaultType: MediaType) => void;
   onResumeMedia: (item: MediaItem) => void;
   onLibraryChanged: () => Promise<void>;
+}
+
+type VirtualRow =
+  | { key: string; kind: 'header'; label: string; count: number; top: number; height: number }
+  | { key: string; kind: 'cards'; items: MediaItem[]; top: number; height: number };
+
+const GAP_PX = 20;
+
+function computeColumns(width: number): number {
+  if (width >= 1260) return 6;
+  if (width >= 1020) return 5;
+  if (width >= 780) return 4;
+  if (width >= 560) return 3;
+  return 2;
 }
 
 export const PosterWallView: React.FC<PosterWallViewProps> = ({
@@ -36,6 +50,48 @@ export const PosterWallView: React.FC<PosterWallViewProps> = ({
 
   const [editingItem, setEditingItem] = useState<MediaItem | null>(null);
   const [deletingItem, setDeletingItem] = useState<MediaItem | null>(null);
+
+  // Virtualization measurements
+  const listRootRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(1100);
+  const [viewportState, setViewportState] = useState({ top: 0, height: 900 });
+
+  useEffect(() => {
+    const el = listRootRef.current;
+    if (!el) return;
+
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w && w > 0) setContainerWidth(w);
+    });
+    ro.observe(el);
+
+    const scrollParent = el.closest('main') as HTMLElement | null;
+    if (!scrollParent) return () => ro.disconnect();
+
+    let rafId = 0;
+    const updateScroll = () => {
+      rafId = 0;
+      const listTopInScroll = el.offsetTop;
+      const relTop = Math.max(0, scrollParent.scrollTop - listTopInScroll);
+      setViewportState({ top: relTop, height: scrollParent.clientHeight || 900 });
+    };
+
+    const onScroll = () => {
+      if (!rafId) rafId = requestAnimationFrame(updateScroll);
+    };
+
+    updateScroll();
+    scrollParent.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+
+    return () => {
+      ro.disconnect();
+      scrollParent.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -80,6 +136,55 @@ export const PosterWallView: React.FC<PosterWallViewProps> = ({
     return Array.from(groups.entries()).map(([label, groupItems]) => ({ label, items: groupItems }));
   }, [filtered, sortMode, mediaType]);
 
+  // Flatten timeline sections + responsive card rows with exact vertical offsets for 60fps virtual scrolling
+  const columns = computeColumns(containerWidth);
+  const { virtualRows, totalHeight } = useMemo(() => {
+    const cardWidth = Math.max(120, (containerWidth - GAP_PX * (columns - 1)) / columns);
+    const posterHeight = mediaType === 'music' ? cardWidth : cardWidth * 1.5;
+    const rowHeight = Math.ceil(posterHeight + 56 + GAP_PX);
+    const headerHeight = 46;
+
+    const rows: VirtualRow[] = [];
+    let cursor = 0;
+
+    groupedSections.forEach((section, sIdx) => {
+      if (sortMode === 'timeline') {
+        if (sIdx > 0) cursor += 14;
+        rows.push({
+          key: `hdr_${section.label}_${sIdx}`,
+          kind: 'header',
+          label: section.label,
+          count: section.items.length,
+          top: cursor,
+          height: headerHeight,
+        });
+        cursor += headerHeight;
+      }
+
+      for (let i = 0; i < section.items.length; i += columns) {
+        const slice = section.items.slice(i, i + columns);
+        rows.push({
+          key: `row_${sIdx}_${i}_${slice[0]?.id ?? 0}`,
+          kind: 'cards',
+          items: slice,
+          top: cursor,
+          height: rowHeight,
+        });
+        cursor += rowHeight;
+      }
+    });
+
+    return { virtualRows: rows, totalHeight: cursor };
+  }, [groupedSections, containerWidth, columns, mediaType, sortMode]);
+
+  // Only render rows within visible viewport + generous overscan buffer (650px above & below)
+  const visibleRows = useMemo(() => {
+    const overscan = 650;
+    const minY = Math.max(0, viewportState.top - overscan);
+    const maxY = viewportState.top + viewportState.height + overscan;
+    return virtualRows.filter((r) => r.top + r.height >= minY && r.top <= maxY);
+  }, [virtualRows, viewportState]);
+
   const handleConfirmDelete = async () => {
     if (!deletingItem) return;
     await window.kizuna.deleteMedia(deletingItem.id);
@@ -100,8 +205,8 @@ export const PosterWallView: React.FC<PosterWallViewProps> = ({
           </div>
           <p className="text-xs text-slate-400 mt-1">
             {sortMode === 'timeline'
-              ? `按${mediaType === 'anime' ? '放送季度' : '发售年份'}自动时间轴排布 · 悬停海报可快捷编辑、删除或一键续播`
-              : '支持按个人评分、Bangumi 评分或入库时间自由排列'}
+              ? `虚拟滚动加速 · 自动缩略图缓存 · 按${mediaType === 'anime' ? '放送季度' : '发售年份'}时间轴排布`
+              : '虚拟滚动加速 · 支持按个人评分、Bangumi 评分或入库时间排列'}
           </p>
         </div>
 
@@ -173,175 +278,183 @@ export const PosterWallView: React.FC<PosterWallViewProps> = ({
         })}
       </div>
 
-      {/* Empty State */}
-      {filtered.length === 0 ? (
-        <div className="rounded-3xl border border-dashed border-white/[0.12] bg-[#111420]/60 py-20 px-6 text-center space-y-3">
-          <Sparkles className="w-10 h-10 text-indigo-400/70 mx-auto" />
-          <div className="text-base font-medium text-slate-200">
-            {items.length === 0 ? `还没有收藏任何${meta.label}` : '当前筛选条件下没有匹配的作品'}
+      {/* Virtualized Poster Wall Container */}
+      <div ref={listRootRef} className="w-full">
+        {filtered.length === 0 ? (
+          <div className="rounded-3xl border border-dashed border-white/[0.12] bg-[#111420]/60 py-20 px-6 text-center space-y-3">
+            <Sparkles className="w-10 h-10 text-indigo-400/70 mx-auto" />
+            <div className="text-base font-medium text-slate-200">
+              {items.length === 0 ? `还没有收藏任何${meta.label}` : '当前筛选条件下没有匹配的作品'}
+            </div>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              点击右上角「刮削添加{meta.label}」，直接从 Bangumi 搜索并拉取高清海报、评分、CV 列表和剧集目录。
+            </p>
+            {items.length === 0 && (
+              <button
+                onClick={() => onOpenAddModal(mediaType)}
+                className="mt-2 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-accent hover:brightness-110 text-white text-sm font-medium transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                立即从 Bangumi 刮削
+              </button>
+            )}
           </div>
-          <p className="text-xs text-slate-400 max-w-md mx-auto">
-            点击右上角「刮削添加{meta.label}」，直接从 Bangumi 搜索并拉取高清海报、评分、CV 列表和剧集目录。
-          </p>
-          {items.length === 0 && (
-            <button
-              onClick={() => onOpenAddModal(mediaType)}
-              className="mt-2 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-accent hover:brightness-110 text-white text-sm font-medium transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              立即从 Bangumi 刮削
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="space-y-9">
-          {groupedSections.map((section) => (
-            <section key={section.label} className="space-y-4">
-              {sortMode === 'timeline' && (
-                <div className="flex items-center gap-3">
+        ) : (
+          <div className="relative w-full" style={{ height: `${totalHeight}px` }}>
+            {visibleRows.map((row) =>
+              row.kind === 'header' ? (
+                <div
+                  key={row.key}
+                  className="absolute inset-x-0 flex items-center gap-3"
+                  style={{ top: `${row.top}px`, height: `${row.height}px` }}
+                >
                   <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.07] border border-white/[0.09] text-xs font-semibold text-slate-200">
                     <Calendar className="w-3.5 h-3.5 text-accent" />
-                    <span>{section.label}</span>
-                    <span className="text-slate-400 font-normal">· {section.items.length}</span>
+                    <span>{row.label}</span>
+                    <span className="text-slate-400 font-normal">· {row.count}</span>
                   </div>
                   <div className="h-px flex-1 bg-gradient-to-r from-white/[0.09] to-transparent" />
                 </div>
-              )}
+              ) : (
+                <div
+                  key={row.key}
+                  className="absolute inset-x-0 grid"
+                  style={{
+                    top: `${row.top}px`,
+                    gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                    gap: `${GAP_PX}px`,
+                  }}
+                >
+                  {row.items.map((item) => {
+                    const thumb = resolveThumbSrc(item, 360);
+                    const statusMeta = getStatusMeta(item.status);
+                    const pct =
+                      item.totalUnits && item.totalUnits > 0
+                        ? Math.min(100, Math.round((item.progress / item.totalUnits) * 100))
+                        : 0;
+                    const hasResume = Boolean(item.lastPlayState);
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5">
-                {section.items.map((item) => {
-                  const cover = resolveCoverSrc(item);
-                  const statusMeta = getStatusMeta(item.status);
-                  const pct =
-                    item.totalUnits && item.totalUnits > 0
-                      ? Math.min(100, Math.round((item.progress / item.totalUnits) * 100))
-                      : 0;
-                  const hasResume = Boolean(item.lastPlayState);
-
-                  return (
-                    <div
-                      key={item.id}
-                      onClick={() => onSelectMedia(item.id)}
-                      className="text-left group cursor-pointer focus:outline-none"
-                    >
+                    return (
                       <div
-                        className={`relative ${meta.aspectClass} rounded-2xl overflow-hidden bg-[#151929] border border-white/[0.08] group-hover:border-accent transition duration-300`}
+                        key={item.id}
+                        onClick={() => onSelectMedia(item.id)}
+                        className="text-left group cursor-pointer focus:outline-none"
                       >
-                        {cover ? (
-                          <img
-                            src={cover}
-                            alt={item.title}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center p-4 text-center text-xs text-slate-500">
+                        <div
+                          className={`relative ${meta.aspectClass} rounded-2xl overflow-hidden bg-[#151929] border border-white/[0.08] group-hover:border-accent transition duration-300`}
+                        >
+                          {thumb ? (
+                            <img
+                              src={thumb}
+                              alt={item.title}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center p-4 text-center text-xs text-slate-500">
+                              {item.title}
+                            </div>
+                          )}
+
+                          <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/95 via-black/45 to-transparent pointer-events-none" />
+
+                          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-black/70 backdrop-blur-md text-[10px] font-medium text-slate-100 border border-white/10">
+                            <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
+                            {getStatusLabel(item.status, mediaType)}
+                          </div>
+
+                          <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1 group-hover:opacity-0 transition-opacity duration-200 pointer-events-none">
+                            {item.ratingPersonal != null && (
+                              <div className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-accent backdrop-blur text-[10px] font-bold text-white shadow">
+                                <Star className="w-2.5 h-2.5 fill-current" />
+                                {item.ratingPersonal.toFixed(1)}
+                              </div>
+                            )}
+                            {item.ratingExternal != null && (
+                              <div className="px-1.5 py-0.5 rounded-md bg-black/70 backdrop-blur text-[10px] font-semibold text-amber-300 border border-white/10">
+                                BGM {item.ratingExternal.toFixed(1)}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-10">
+                            <button
+                              type="button"
+                              title="编辑作品信息"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingItem(item);
+                              }}
+                              className="w-7 h-7 rounded-lg bg-black/75 hover:bg-accent text-white flex items-center justify-center border border-white/15 cursor-pointer transition"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="删除作品"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeletingItem(item);
+                              }}
+                              className="w-7 h-7 rounded-lg bg-black/75 hover:bg-rose-500 text-rose-200 hover:text-white flex items-center justify-center border border-white/15 cursor-pointer transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {hasResume && (
+                            <button
+                              type="button"
+                              title="按上次观看源与进度一键续播"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onResumeMedia(item);
+                              }}
+                              className="absolute inset-0 m-auto w-11 h-11 rounded-full bg-accent/90 hover:bg-accent text-white flex items-center justify-center shadow-xl opacity-0 group-hover:opacity-100 scale-90 group-hover:scale-100 transition cursor-pointer z-10"
+                            >
+                              <Play className="w-5 h-5 fill-current ml-0.5" />
+                            </button>
+                          )}
+
+                          <div className="absolute inset-x-2.5 bottom-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between text-[10px] text-slate-200/90">
+                              <span>{item.releaseDate ? item.releaseDate.slice(0, 7) : ''}</span>
+                              <span className="tabular-nums">
+                                {item.progress}/{item.totalUnits ?? '?'} {meta.unitLabel}
+                              </span>
+                            </div>
+                            {item.totalUnits && item.totalUnits > 0 && (
+                              <div className="h-1 w-full rounded-full bg-white/20 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full bg-gradient-to-r ${meta.accentFrom} ${meta.accentTo}`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mt-2.5 px-0.5">
+                          <div className="text-sm font-medium text-slate-100 group-hover:text-accent transition line-clamp-1">
                             {item.title}
                           </div>
-                        )}
-
-                        <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/95 via-black/45 to-transparent pointer-events-none" />
-
-                        {/* Status pill top-left */}
-                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-black/70 backdrop-blur-md text-[10px] font-medium text-slate-100 border border-white/10">
-                          <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
-                          {getStatusLabel(item.status, mediaType)}
-                        </div>
-
-                        {/* Scores top-right (hidden on hover to give space for quick Edit/Delete actions cleanly) */}
-                        <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1 group-hover:opacity-0 transition-opacity duration-200 pointer-events-none">
-                          {item.ratingPersonal != null && (
-                            <div className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-accent backdrop-blur text-[10px] font-bold text-white shadow">
-                              <Star className="w-2.5 h-2.5 fill-current" />
-                              {item.ratingPersonal.toFixed(1)}
-                            </div>
-                          )}
-                          {item.ratingExternal != null && (
-                            <div className="px-1.5 py-0.5 rounded-md bg-black/70 backdrop-blur text-[10px] font-semibold text-amber-300 border border-white/10">
-                              BGM {item.ratingExternal.toFixed(1)}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Hover Quick Actions: Edit + Delete on top-right, Resume on center */}
-                        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-10">
-                          <button
-                            type="button"
-                            title="编辑作品信息"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingItem(item);
-                            }}
-                            className="w-7 h-7 rounded-lg bg-black/75 hover:bg-accent text-white flex items-center justify-center border border-white/15 cursor-pointer transition"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="删除作品"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeletingItem(item);
-                            }}
-                            className="w-7 h-7 rounded-lg bg-black/75 hover:bg-rose-500 text-rose-200 hover:text-white flex items-center justify-center border border-white/15 cursor-pointer transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        {hasResume && (
-                          <button
-                            type="button"
-                            title="按上次观看源与进度一键续播"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onResumeMedia(item);
-                            }}
-                            className="absolute inset-0 m-auto w-11 h-11 rounded-full bg-accent/90 hover:bg-accent text-white flex items-center justify-center shadow-xl opacity-0 group-hover:opacity-100 scale-90 group-hover:scale-100 transition cursor-pointer z-10"
-                          >
-                            <Play className="w-5 h-5 fill-current ml-0.5" />
-                          </button>
-                        )}
-
-                        {/* Progress bar & unit count bottom */}
-                        <div className="absolute inset-x-2.5 bottom-2.5 space-y-1.5">
-                          <div className="flex items-center justify-between text-[10px] text-slate-200/90">
-                            <span>{item.releaseDate ? item.releaseDate.slice(0, 7) : ''}</span>
-                            <span className="tabular-nums">
-                              {item.progress}/{item.totalUnits ?? '?'} {meta.unitLabel}
-                            </span>
-                          </div>
-                          {item.totalUnits && item.totalUnits > 0 && (
-                            <div className="h-1 w-full rounded-full bg-white/20 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full bg-gradient-to-r ${meta.accentFrom} ${meta.accentTo}`}
-                                style={{ width: `${pct}%` }}
-                              />
+                          {item.originalTitle && item.originalTitle !== item.title && (
+                            <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
+                              {item.originalTitle}
                             </div>
                           )}
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+              ),
+            )}
+          </div>
+        )}
+      </div>
 
-                      <div className="mt-2.5 px-0.5">
-                        <div className="text-sm font-medium text-slate-100 group-hover:text-accent transition line-clamp-1">
-                          {item.title}
-                        </div>
-                        {item.originalTitle && item.originalTitle !== item.title && (
-                          <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
-                            {item.originalTitle}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-        </div>
-      )}
-
-      {/* Quick Edit Modal */}
       {editingItem && (
         <EditMediaModal
           item={editingItem}
@@ -350,7 +463,6 @@ export const PosterWallView: React.FC<PosterWallViewProps> = ({
         />
       )}
 
-      {/* Delete Confirmation Dialog */}
       {deletingItem && (
         <div
           onClick={() => setDeletingItem(null)}

@@ -73,6 +73,18 @@ const api: KizunaAPI = {
   toggleSource: (id, enabled) => ipcRenderer.invoke('sources:toggle', id, enabled),
   deleteSource: (id) => ipcRenderer.invoke('sources:delete', id),
 
+  // Performance, MPV Engine & Thumbnails
+  getMpvStatus: () => ipcRenderer.invoke('mpv:status'),
+  pickMpvExecutable: () => ipcRenderer.invoke('mpv:pick-exe'),
+  openShadersFolder: () => ipcRenderer.invoke('mpv:open-shaders'),
+  launchMpvPlayback: (input) => ipcRenderer.invoke('mpv:launch', input),
+  onMpvProgress: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: any) => cb(payload);
+    ipcRenderer.on('mpv:progress', listener);
+    return () => ipcRenderer.removeListener('mpv:progress', listener);
+  },
+  clearThumbCache: () => ipcRenderer.invoke('thumbs:clear'),
+
   // Settings & Personalization
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updatePreferences: (patch) => ipcRenderer.invoke('settings:update-prefs', patch),
@@ -82,6 +94,10 @@ const api: KizunaAPI = {
   toMediaUrl: (localPath) => {
     if (!localPath) return null;
     return `kizuna-media://local?path=${encodeURIComponent(localPath)}`;
+  },
+  toThumbUrl: (localPath, width = 360) => {
+    if (!localPath) return null;
+    return `kizuna-media://thumb?path=${encodeURIComponent(localPath)}&w=${width}`;
   },
 };
 

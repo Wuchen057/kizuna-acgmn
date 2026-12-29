@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Cpu,
   Database,
+  ExternalLink,
   FolderOpen,
   Globe,
   Image as ImageIcon,
@@ -9,13 +11,14 @@ import {
   LogOut,
   MessageSquare,
   Palette,
+  Play,
   Plug,
   Plus,
   QrCode,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { AppSettings, ContentSource, MediaType, UserPreferences } from '@shared/types';
+import type { AppSettings, ContentSource, MediaType, MpvStatusInfo, UserPreferences } from '@shared/types';
 import { MEDIA_TYPE_META } from '@/lib/constants';
 import { BUILTIN_WALLPAPERS, THEME_PRESETS } from '@/lib/theme';
 
@@ -30,6 +33,8 @@ export const SourcesSettingsView: React.FC<SourcesSettingsViewProps> = ({
 }) => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [sources, setSources] = useState<ContentSource[]>([]);
+  const [mpvStatus, setMpvStatus] = useState<MpvStatusInfo | null>(null);
+  const [thumbMsg, setThumbMsg] = useState<string | null>(null);
 
   // Source form
   const [name, setName] = useState('');
@@ -48,12 +53,14 @@ export const SourcesSettingsView: React.FC<SourcesSettingsViewProps> = ({
   const [qrLoading, setQrLoading] = useState(false);
 
   const loadData = async () => {
-    const [s, src] = await Promise.all([
+    const [s, src, mpv] = await Promise.all([
       window.kizuna.getSettings(),
       window.kizuna.listSources(),
+      window.kizuna.getMpvStatus(),
     ]);
     setSettings(s);
     setSources(src);
+    setMpvStatus(mpv);
   };
 
   useEffect(() => {
@@ -574,16 +581,18 @@ export const SourcesSettingsView: React.FC<SourcesSettingsViewProps> = ({
         </form>
       </section>
 
-      {/* 4. Local SQLite Database Card */}
-      <section className="p-6 rounded-3xl bg-[#131724]/82 backdrop-blur-md border border-white/[0.08] space-y-4">
-        <div className="flex items-center justify-between">
+      {/* 4. Performance Engine, MPV + Anime4K & Local SQLite Database Card */}
+      <section className="p-6 rounded-3xl bg-[#131724]/82 backdrop-blur-md border border-white/[0.08] space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center">
-              <Database className="w-5 h-5" />
+              <Cpu className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-white">本地数据库与缓存</h2>
-              <p className="text-xs text-slate-400">单文件 SQLite 持久化存储，离线可用、随时备份</p>
+              <h2 className="text-base font-semibold text-white">高性能播放内核 (MPV + Anime4K) 与本地存储引擎</h2>
+              <p className="text-xs text-slate-400">
+                原生增量 WAL SQLite + 虚拟滚动海报墙 + 原生缩略图缓存 + 可选 MPV 硬解 ASS 字幕与 Anime4K 超分
+              </p>
             </div>
           </div>
           <button
@@ -595,19 +604,153 @@ export const SourcesSettingsView: React.FC<SourcesSettingsViewProps> = ({
           </button>
         </div>
 
+        {/* MPV Engine Panel */}
+        <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/[0.07] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Play className="w-4 h-4 text-emerald-400" />
+                <span>MPV 外部高性能播放器内核</span>
+                {mpvStatus?.installed ? (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                    ✓ 已就绪
+                  </span>
+                ) : (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                    未检测到 mpv.exe
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400">
+                {mpvStatus?.installed
+                  ? `${mpvStatus.version} · 路径：${mpvStatus.resolvedPath}`
+                  : '安装 MPV 后可完美硬解本地 10bit HEVC MKV、内封 ASS 特效字幕，并自动双向同步观看进度。'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={async () => {
+                  const chosen = await window.kizuna.pickMpvExecutable();
+                  if (chosen) {
+                    await onUpdatePreferences({ mpvPath: chosen });
+                    await loadData();
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-accent hover:brightness-110 text-xs text-white font-medium cursor-pointer"
+              >
+                选择 mpv.exe 路径
+              </button>
+              <button
+                onClick={() => window.kizuna.openShadersFolder()}
+                className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs text-slate-200 cursor-pointer"
+              >
+                着色器目录 ({mpvStatus?.shaderCount ?? 1})
+              </button>
+              {!mpvStatus?.installed && (
+                <button
+                  onClick={() => window.kizuna.openExternalUrl('https://mpv.io/installation/')}
+                  className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs text-sky-300 flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  下载 MPV
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2 border-t border-white/[0.06]">
+            {[
+              {
+                key: 'preferMpvForLocal' as const,
+                label: '本地视频默认使用 MPV',
+                desc: '点击播放本地 MKV/MP4 时直连 MPV',
+              },
+              {
+                key: 'mpvHardwareDecode' as const,
+                label: 'GPU 硬件解码加速',
+                desc: '自动开启 --hwdec=auto-safe',
+              },
+              {
+                key: 'mpvAnime4K' as const,
+                label: 'Anime4K 动漫超分增强',
+                desc: '自动挂载 shaders 目录下的 GLSL',
+              },
+            ].map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => onUpdatePreferences({ [opt.key]: !preferences[opt.key] })}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-start justify-between gap-2 ${
+                  preferences[opt.key]
+                    ? 'bg-emerald-500/12 border-emerald-400/35 text-white'
+                    : 'bg-black/25 border-white/[0.06] text-slate-400'
+                }`}
+              >
+                <div>
+                  <div className="font-medium">{opt.label}</div>
+                  <div className="text-[10px] opacity-75 mt-0.5">{opt.desc}</div>
+                </div>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                    preferences[opt.key] ? 'bg-emerald-500 text-white' : 'bg-white/10 text-slate-400'
+                  }`}
+                >
+                  {preferences[opt.key] ? '开' : '关'}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* SQLite Engine + Native Thumbnail Cache Stats */}
         {settings && (
-          <div className="grid grid-cols-1 gap-2 text-xs bg-black/30 rounded-2xl p-4 border border-white/[0.05] font-mono">
-            <div className="flex gap-3">
-              <span className="text-slate-500 w-24 shrink-0">SQLite 路径</span>
-              <span className="text-slate-300 break-all">{settings.dbPath}</span>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-2xl bg-black/30 border border-white/[0.06] flex items-center justify-between">
+                <div>
+                  <div className="text-slate-400 flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 text-emerald-400" />
+                    当前 SQLite 持久化引擎
+                  </div>
+                  <div className="text-white font-semibold mt-1">{settings.dbEngine}</div>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-black/30 border border-white/[0.06] flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-slate-400">海报缩略图缓存（nativeImage 360px）</div>
+                  <div className="text-white font-semibold mt-1">
+                    {settings.thumbCount} 张 · {settings.thumbSizeMB.toFixed(2)} MB
+                  </div>
+                  {thumbMsg && <div className="text-emerald-400 text-[10px] mt-0.5">{thumbMsg}</div>}
+                </div>
+                <button
+                  onClick={async () => {
+                    const res = await window.kizuna.clearThumbCache();
+                    setThumbMsg(`已清理 ${res.cleared} 张缩略图缓存`);
+                    await loadData();
+                    setTimeout(() => setThumbMsg(null), 2500);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-slate-200 shrink-0 cursor-pointer"
+                >
+                  清理缩略图
+                </button>
+              </div>
             </div>
-            <div className="flex gap-3">
-              <span className="text-slate-500 w-24 shrink-0">海报缓存目录</span>
-              <span className="text-slate-300 break-all">{settings.cacheDir}</span>
-            </div>
-            <div className="flex gap-3">
-              <span className="text-slate-500 w-24 shrink-0">观影截图目录</span>
-              <span className="text-slate-300 break-all">{settings.screenshotsDir}</span>
+
+            <div className="grid grid-cols-1 gap-2 text-xs bg-black/30 rounded-2xl p-4 border border-white/[0.05] font-mono">
+              <div className="flex gap-3">
+                <span className="text-slate-500 w-24 shrink-0">SQLite 路径</span>
+                <span className="text-slate-300 break-all">{settings.dbPath}</span>
+              </div>
+              <div className="flex gap-3">
+                <span className="text-slate-500 w-24 shrink-0">海报原图目录</span>
+                <span className="text-slate-300 break-all">{settings.cacheDir}</span>
+              </div>
+              <div className="flex gap-3">
+                <span className="text-slate-500 w-24 shrink-0">观影截图目录</span>
+                <span className="text-slate-300 break-all">{settings.screenshotsDir}</span>
+              </div>
             </div>
           </div>
         )}

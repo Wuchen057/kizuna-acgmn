@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import type {
   DashboardStats,
   MediaDetailBundle,
@@ -11,14 +12,8 @@ import type {
 import { Sidebar, type NavTab } from '@/components/Sidebar';
 import { DashboardView } from '@/components/DashboardView';
 import { PosterWallView } from '@/components/PosterWallView';
-import { MediaDetailView } from '@/components/MediaDetailView';
-import { AddMediaModal } from '@/components/AddMediaModal';
-import { VideoPlayerModal } from '@/components/VideoPlayerModal';
-import { ComicReaderModal, type ComicReaderChapter } from '@/components/ComicReaderModal';
-import { NovelReaderModal, type NovelReaderSource } from '@/components/NovelReaderModal';
-import { MusicPlayerBar } from '@/components/MusicPlayerBar';
-import { AnnualReportView } from '@/components/AnnualReportView';
-import { SourcesSettingsView } from '@/components/SourcesSettingsView';
+import type { ComicReaderChapter } from '@/components/ComicReaderModal';
+import type { NovelReaderSource } from '@/components/NovelReaderModal';
 import { resolveCoverSrc } from '@/lib/constants';
 import {
   applyAccentColor,
@@ -26,6 +21,45 @@ import {
   extractAccentFromImage,
   THEME_PRESETS,
 } from '@/lib/theme';
+
+// Code-split heavy views & all 4 players/readers so cold startup stays tiny & instant!
+const MediaDetailView = lazy(() =>
+  import('@/components/MediaDetailView').then((m) => ({ default: m.MediaDetailView })),
+);
+const AddMediaModal = lazy(() =>
+  import('@/components/AddMediaModal').then((m) => ({ default: m.AddMediaModal })),
+);
+const VideoPlayerModal = lazy(() =>
+  import('@/components/VideoPlayerModal').then((m) => ({ default: m.VideoPlayerModal })),
+);
+const ComicReaderModal = lazy(() =>
+  import('@/components/ComicReaderModal').then((m) => ({ default: m.ComicReaderModal })),
+);
+const NovelReaderModal = lazy(() =>
+  import('@/components/NovelReaderModal').then((m) => ({ default: m.NovelReaderModal })),
+);
+const MusicPlayerBar = lazy(() =>
+  import('@/components/MusicPlayerBar').then((m) => ({ default: m.MusicPlayerBar })),
+);
+const AnnualReportView = lazy(() =>
+  import('@/components/AnnualReportView').then((m) => ({ default: m.AnnualReportView })),
+);
+const SourcesSettingsView = lazy(() =>
+  import('@/components/SourcesSettingsView').then((m) => ({ default: m.SourcesSettingsView })),
+);
+
+const LazyFallback: React.FC<{ fullscreen?: boolean }> = ({ fullscreen }) => (
+  <div
+    className={
+      fullscreen
+        ? 'fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center gap-2.5 text-sm text-slate-200'
+        : 'w-full py-24 flex items-center justify-center gap-2.5 text-sm text-slate-400'
+    }
+  >
+    <Loader2 className="w-5 h-5 animate-spin text-accent" />
+    <span>模块按需加载中...</span>
+  </div>
+);
 
 const FALLBACK_PREFS: UserPreferences = {
   dynamicTheme: true,
@@ -41,6 +75,10 @@ const FALLBACK_PREFS: UserPreferences = {
   biliSessdata: '',
   biliUserName: '',
   biliUserAvatar: '',
+  mpvPath: '',
+  preferMpvForLocal: false,
+  mpvHardwareDecode: true,
+  mpvAnime4K: true,
 };
 
 export const App: React.FC = () => {
@@ -48,12 +86,11 @@ export const App: React.FC = () => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [allItems, setAllItems] = useState<MediaItem[]>([]);
   const [preferences, setPreferences] = useState<UserPreferences>(FALLBACK_PREFS);
+  const [globalToast, setGlobalToast] = useState<string | null>(null);
 
-  // Active detail view
   const [selectedMediaId, setSelectedMediaId] = useState<number | null>(null);
   const [detailBundle, setDetailBundle] = useState<MediaDetailBundle | null>(null);
 
-  // Modals & dedicated readers/players
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addModalType, setAddModalType] = useState<MediaType>('anime');
 
@@ -79,10 +116,14 @@ export const App: React.FC = () => {
     source: NovelReaderSource;
   } | null>(null);
 
-  // Persistent Global ACG Music Player
   const [musicQueue, setMusicQueue] = useState<MusicTrack[]>([]);
   const [musicIndex, setMusicIndex] = useState(0);
   const [playingMusicCover, setPlayingMusicCover] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setGlobalToast(msg);
+    setTimeout(() => setGlobalToast(null), 3500);
+  }, []);
 
   const loadLibrary = useCallback(async () => {
     const [nextStats, nextItems, settings] = await Promise.all([
@@ -110,7 +151,18 @@ export const App: React.FC = () => {
     else setDetailBundle(null);
   }, [selectedMediaId, loadDetail]);
 
-  // Dynamic Theme Extraction driven by current detail poster OR playing album cover OR user preset
+  // Listen for live progress updates synced back from external MPV process over Named Pipe
+  useEffect(() => {
+    if (!window.kizuna?.onMpvProgress) return;
+    const unsubscribe = window.kizuna.onMpvProgress((payload) => {
+      loadLibrary();
+      if (selectedMediaId === payload.mediaId) {
+        loadDetail(payload.mediaId);
+      }
+    });
+    return unsubscribe;
+  }, [loadLibrary, loadDetail, selectedMediaId]);
+
   useEffect(() => {
     const preset = THEME_PRESETS.find((p) => p.id === preferences.accentPreset) ?? THEME_PRESETS[0];
     if (!preferences.dynamicTheme) {
@@ -129,9 +181,7 @@ export const App: React.FC = () => {
 
     let cancelled = false;
     extractAccentFromImage(targetImg).then((rgb) => {
-      if (!cancelled) {
-        applyAccentColor(rgb ?? preset.rgb);
-      }
+      if (!cancelled) applyAccentColor(rgb ?? preset.rgb);
     });
     return () => {
       cancelled = true;
@@ -164,6 +214,42 @@ export const App: React.FC = () => {
     if (activeTab === 'dashboard') setActiveTab(item.mediaType);
   };
 
+  const launchAnimeSmart = async (
+    media: MediaItem,
+    episodes: MediaEpisode[],
+    ep: MediaEpisode,
+    directOverride?: { title: string; url: string } | null,
+    initialSeekSec?: number,
+    forceMpv?: boolean,
+  ) => {
+    const targetLocal = !directOverride && ep.localPath ? ep.localPath : null;
+    const useMpv = forceMpv || (preferences.preferMpvForLocal && Boolean(targetLocal));
+
+    if (useMpv) {
+      const target = directOverride?.url || ep.localPath || ep.streamUrl;
+      if (target) {
+        const res = await window.kizuna.launchMpvPlayback({
+          mediaId: media.id,
+          episodeId: ep.id > 0 ? ep.id : null,
+          episodeNumber: ep.number,
+          title: `${media.title} - ${directOverride?.title || ep.titleCn || ep.title || `第 ${ep.number} 话`}`,
+          target,
+          startSec: initialSeekSec ?? ep.lastPositionSec ?? 0,
+        });
+        showToast(res.message);
+        if (res.launched) return;
+      }
+    }
+
+    setVideoState({
+      media,
+      episodes,
+      currentEpisode: ep,
+      directOverride: directOverride ?? null,
+      initialSeekSec,
+    });
+  };
+
   const handleResumeMedia = async (media: MediaItem, fallbackEpisode?: MediaEpisode | null) => {
     const bundle = await window.kizuna.getMediaDetail(media.id);
     if (!bundle) return;
@@ -187,16 +273,15 @@ export const App: React.FC = () => {
           localPath: null,
           streamUrl: ps.streamUrl || null,
         };
-      setVideoState({
-        media: bundle.item,
-        episodes: bundle.episodes,
-        currentEpisode: matchedEp,
-        directOverride:
-          ps.sourceMode === 'online_override' && ps.streamUrl
-            ? { title: ps.overrideTitle || ps.episodeTitle, url: ps.streamUrl }
-            : null,
-        initialSeekSec: ps.positionSec,
-      });
+      await launchAnimeSmart(
+        bundle.item,
+        bundle.episodes,
+        matchedEp,
+        ps.sourceMode === 'online_override' && ps.streamUrl
+          ? { title: ps.overrideTitle || ps.episodeTitle, url: ps.streamUrl }
+          : null,
+        ps.positionSec,
+      );
       return;
     }
 
@@ -226,13 +311,8 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Fallback when no saved playState yet
     if (media.mediaType === 'anime' && fallbackEpisode && (fallbackEpisode.localPath || fallbackEpisode.streamUrl)) {
-      setVideoState({
-        media: bundle.item,
-        episodes: bundle.episodes,
-        currentEpisode: fallbackEpisode,
-      });
+      await launchAnimeSmart(bundle.item, bundle.episodes, fallbackEpisode);
     } else {
       setSelectedMediaId(media.id);
     }
@@ -275,12 +355,17 @@ export const App: React.FC = () => {
             }}
           />
         ) : null}
-        {/* Subtle dynamic accent corner glow */}
         <div
           className="absolute -top-32 right-0 w-[520px] h-[520px] rounded-full blur-3xl opacity-15 transition-colors duration-700"
           style={{ backgroundColor: 'var(--accent-hex)' }}
         />
       </div>
+
+      {globalToast && (
+        <div className="fixed top-12 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-accent text-white text-xs font-medium shadow-2xl">
+          {globalToast}
+        </div>
+      )}
 
       {/* Main Split Workspace */}
       <div className="flex-1 flex min-h-0 relative z-10">
@@ -301,161 +386,164 @@ export const App: React.FC = () => {
                   : activeTab === 'analytics'
                     ? '年度追番与鉴赏数据看板'
                     : activeTab === 'sources'
-                      ? '个性化外观、弹幕与内容源设置'
+                      ? '个性化外观、性能架构、MPV 与内容源设置'
                       : `${activeTab.toUpperCase()} 海报墙`}
             </span>
           </header>
 
           <main className="flex-1 overflow-y-auto">
-            {detailBundle ? (
-              <MediaDetailView
-                bundle={detailBundle}
-                onBack={() => setSelectedMediaId(null)}
-                onRefresh={async () => {
-                  await Promise.all([loadLibrary(), loadDetail(detailBundle.item.id)]);
-                }}
-                onSelectMedia={(id) => setSelectedMediaId(id)}
-                onResumeLastState={() => handleResumeMedia(detailBundle.item)}
-                onPlayAnimeEpisode={(ep, directOverride) =>
-                  setVideoState({
-                    media: detailBundle.item,
-                    episodes: detailBundle.episodes,
-                    currentEpisode: ep,
-                    directOverride: directOverride ?? null,
-                  })
-                }
-                onOpenComicReader={(chapters, initialIndex) =>
-                  setComicState({
-                    media: detailBundle.item,
-                    chapters,
-                    initialIndex,
-                  })
-                }
-                onOpenNovelReader={(source) =>
-                  setNovelState({
-                    media: detailBundle.item,
-                    source,
-                  })
-                }
-                onPlayMusicQueue={(tracks, startIndex) => {
-                  setMusicQueue(tracks);
-                  setMusicIndex(startIndex);
-                }}
-                onDeleted={async () => {
-                  setSelectedMediaId(null);
-                  await loadLibrary();
-                }}
-              />
-            ) : activeTab === 'dashboard' ? (
-              <DashboardView
-                stats={stats}
-                onSelectMedia={(id) => setSelectedMediaId(id)}
-                onNavigateType={(t) => setActiveTab(t)}
-                onOpenAddModal={(t) => handleOpenAddModal(t)}
-                onQuickPlay={(m, ep) => handleResumeMedia(m, ep)}
-              />
-            ) : activeTab === 'analytics' ? (
-              <AnnualReportView onSelectMedia={(id) => setSelectedMediaId(id)} />
-            ) : activeTab === 'sources' ? (
-              <SourcesSettingsView
-                preferences={preferences}
-                onUpdatePreferences={handleUpdatePreferences}
-              />
-            ) : (
-              <PosterWallView
-                mediaType={activeTab}
-                items={allItems.filter((i) => i.mediaType === activeTab)}
-                onSelectMedia={(id) => setSelectedMediaId(id)}
-                onOpenAddModal={(t) => handleOpenAddModal(t)}
-                onResumeMedia={(item) => handleResumeMedia(item)}
-                onLibraryChanged={loadLibrary}
-              />
-            )}
+            <Suspense fallback={<LazyFallback />}>
+              {detailBundle ? (
+                <MediaDetailView
+                  bundle={detailBundle}
+                  onBack={() => setSelectedMediaId(null)}
+                  onRefresh={async () => {
+                    await Promise.all([loadLibrary(), loadDetail(detailBundle.item.id)]);
+                  }}
+                  onSelectMedia={(id) => setSelectedMediaId(id)}
+                  onResumeLastState={() => handleResumeMedia(detailBundle.item)}
+                  onPlayAnimeEpisode={(ep, directOverride, forceMpv) =>
+                    launchAnimeSmart(detailBundle.item, detailBundle.episodes, ep, directOverride, undefined, forceMpv)
+                  }
+                  onOpenComicReader={(chapters, initialIndex) =>
+                    setComicState({
+                      media: detailBundle.item,
+                      chapters,
+                      initialIndex,
+                    })
+                  }
+                  onOpenNovelReader={(source) =>
+                    setNovelState({
+                      media: detailBundle.item,
+                      source,
+                    })
+                  }
+                  onPlayMusicQueue={(tracks, startIndex) => {
+                    setMusicQueue(tracks);
+                    setMusicIndex(startIndex);
+                  }}
+                  onDeleted={async () => {
+                    setSelectedMediaId(null);
+                    await loadLibrary();
+                  }}
+                />
+              ) : activeTab === 'dashboard' ? (
+                <DashboardView
+                  stats={stats}
+                  onSelectMedia={(id) => setSelectedMediaId(id)}
+                  onNavigateType={(t) => setActiveTab(t)}
+                  onOpenAddModal={(t) => handleOpenAddModal(t)}
+                  onQuickPlay={(m, ep) => handleResumeMedia(m, ep)}
+                />
+              ) : activeTab === 'analytics' ? (
+                <AnnualReportView onSelectMedia={(id) => setSelectedMediaId(id)} />
+              ) : activeTab === 'sources' ? (
+                <SourcesSettingsView
+                  preferences={preferences}
+                  onUpdatePreferences={handleUpdatePreferences}
+                />
+              ) : (
+                <PosterWallView
+                  mediaType={activeTab}
+                  items={allItems.filter((i) => i.mediaType === activeTab)}
+                  onSelectMedia={(id) => setSelectedMediaId(id)}
+                  onOpenAddModal={(t) => handleOpenAddModal(t)}
+                  onResumeMedia={(item) => handleResumeMedia(item)}
+                  onLibraryChanged={loadLibrary}
+                />
+              )}
+            </Suspense>
           </main>
         </div>
       </div>
 
-      {/* Persistent Global ACG Music Player Dock */}
+      {/* Persistent Global ACG Music Player Dock (Lazy Loaded on First Play) */}
       {musicQueue.length > 0 && (
-        <MusicPlayerBar
-          queue={musicQueue}
-          currentIndex={musicIndex}
-          onChangeIndex={setMusicIndex}
-          onClosePlayer={() => {
-            setMusicQueue([]);
-            setPlayingMusicCover(null);
-          }}
-          onActiveCoverChange={setPlayingMusicCover}
-        />
+        <Suspense fallback={null}>
+          <MusicPlayerBar
+            queue={musicQueue}
+            currentIndex={musicIndex}
+            onChangeIndex={setMusicIndex}
+            onClosePlayer={() => {
+              setMusicQueue([]);
+              setPlayingMusicCover(null);
+            }}
+            onActiveCoverChange={setPlayingMusicCover}
+          />
+        </Suspense>
       )}
 
-      {/* Add / Bangumi Scrape Modal */}
       {addModalOpen && (
-        <AddMediaModal
-          initialType={addModalType}
-          onClose={() => setAddModalOpen(false)}
-          onImported={handleImported}
-        />
+        <Suspense fallback={<LazyFallback fullscreen />}>
+          <AddMediaModal
+            initialType={addModalType}
+            onClose={() => setAddModalOpen(false)}
+            onImported={handleImported}
+          />
+        </Suspense>
       )}
 
-      {/* Dedicated Anime Video Player (Local + Online M3U8 + Danmaku + Resume) */}
       {videoState && (
-        <VideoPlayerModal
-          media={videoState.media}
-          episodes={videoState.episodes}
-          currentEpisode={videoState.currentEpisode}
-          directStreamOverride={videoState.directOverride}
-          initialSeekSec={videoState.initialSeekSec}
-          onChangeEpisode={(ep) =>
-            setVideoState((prev) =>
-              prev ? { ...prev, currentEpisode: ep, directOverride: null, initialSeekSec: undefined } : null,
-            )
-          }
-          onClose={() => setVideoState(null)}
-          onProgressUpdated={async () => {
-            await loadLibrary();
-            if (selectedMediaId != null) await loadDetail(selectedMediaId);
-          }}
-        />
+        <Suspense fallback={<LazyFallback fullscreen />}>
+          <VideoPlayerModal
+            media={videoState.media}
+            episodes={videoState.episodes}
+            currentEpisode={videoState.currentEpisode}
+            directStreamOverride={videoState.directOverride}
+            initialSeekSec={videoState.initialSeekSec}
+            onChangeEpisode={(ep) =>
+              setVideoState((prev) =>
+                prev ? { ...prev, currentEpisode: ep, directOverride: null, initialSeekSec: undefined } : null,
+              )
+            }
+            onClose={() => setVideoState(null)}
+            onProgressUpdated={async () => {
+              await loadLibrary();
+              if (selectedMediaId != null) await loadDetail(selectedMediaId);
+            }}
+          />
+        </Suspense>
       )}
 
-      {/* Dedicated Comic / Manga Reader (Local CBZ/Folder + MangaDex Online + Resume) */}
       {comicState && (
-        <ComicReaderModal
-          media={comicState.media}
-          chapters={comicState.chapters}
-          initialIndex={comicState.initialIndex}
-          initialPage={comicState.initialPage}
-          initialReadMode={comicState.initialReadMode}
-          initialScrollTop={comicState.initialScrollTop}
-          onClose={() => setComicState(null)}
-          onChapterFinished={async (epDbId) => {
-            await window.kizuna.updateEpisode({ id: epDbId, watched: true });
-            await loadLibrary();
-            if (selectedMediaId != null) await loadDetail(selectedMediaId);
-          }}
-          onProgressSaved={async () => {
-            await loadLibrary();
-            if (selectedMediaId != null) await loadDetail(selectedMediaId);
-          }}
-        />
+        <Suspense fallback={<LazyFallback fullscreen />}>
+          <ComicReaderModal
+            media={comicState.media}
+            chapters={comicState.chapters}
+            initialIndex={comicState.initialIndex}
+            initialPage={comicState.initialPage}
+            initialReadMode={comicState.initialReadMode}
+            initialScrollTop={comicState.initialScrollTop}
+            onClose={() => setComicState(null)}
+            onChapterFinished={async (epDbId) => {
+              await window.kizuna.updateEpisode({ id: epDbId, watched: true });
+              await loadLibrary();
+              if (selectedMediaId != null) await loadDetail(selectedMediaId);
+            }}
+            onProgressSaved={async () => {
+              await loadLibrary();
+              if (selectedMediaId != null) await loadDetail(selectedMediaId);
+            }}
+          />
+        </Suspense>
       )}
 
-      {/* Dedicated Light Novel Reader (Local EPUB/TXT + Official Wenku EPUB + Illustration Gallery + TTS + Resume) */}
       {novelState && (
-        <NovelReaderModal
-          media={novelState.media}
-          source={novelState.source}
-          onClose={() => setNovelState(null)}
-          onSavedQuote={async () => {
-            await loadLibrary();
-            if (selectedMediaId != null) await loadDetail(selectedMediaId);
-          }}
-          onProgressSaved={async () => {
-            await loadLibrary();
-            if (selectedMediaId != null) await loadDetail(selectedMediaId);
-          }}
-        />
+        <Suspense fallback={<LazyFallback fullscreen />}>
+          <NovelReaderModal
+            media={novelState.media}
+            source={novelState.source}
+            onClose={() => setNovelState(null)}
+            onSavedQuote={async () => {
+              await loadLibrary();
+              if (selectedMediaId != null) await loadDetail(selectedMediaId);
+            }}
+            onProgressSaved={async () => {
+              await loadLibrary();
+              if (selectedMediaId != null) await loadDetail(selectedMediaId);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

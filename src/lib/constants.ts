@@ -102,6 +102,13 @@ export function resolveCoverSrc(item: Pick<MediaItem, 'localCoverPath' | 'coverU
   return item.coverUrl || null;
 }
 
+export function resolveThumbSrc(item: Pick<MediaItem, 'localCoverPath' | 'coverUrl'>, width = 360): string | null {
+  if (item.localCoverPath && window.kizuna?.toThumbUrl) {
+    return window.kizuna.toThumbUrl(item.localCoverPath, width);
+  }
+  return item.coverUrl || null;
+}
+
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
   const total = Math.floor(seconds);
