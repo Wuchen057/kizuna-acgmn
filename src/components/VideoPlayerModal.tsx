@@ -102,6 +102,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   // Danmaku states
   const [danmakuEnabled, setDanmakuEnabled] = useState(true);
+  const [autoMatchDanmaku, setAutoMatchDanmaku] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kizuna_auto_danmaku') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [danmakuOffsetSec, setDanmakuOffsetSec] = useState(0);
   const [danmakuOpacity, setDanmakuOpacity] = useState(0.9);
   const [danmakuFontSize, setDanmakuFontSize] = useState(22);
   const [danmakuArea, setDanmakuArea] = useState<0.35 | 0.6 | 0.95>(0.6);
@@ -118,6 +126,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const dmActiveRef = useRef<ActiveDanmaku[]>([]);
   const dmCursorRef = useRef(0);
   const dmPrevTimeRef = useRef(0);
+  const dmOffsetRef = useRef(0);
+
+  useEffect(() => {
+    dmOffsetRef.current = danmakuOffsetSec;
+    // Re-align cursor immediately when user adjusts offset
+    const nowT = (videoRef.current?.currentTime ?? 0) + danmakuOffsetSec;
+    const idx = dmPoolRef.current.findIndex((d) => d.time >= nowT);
+    dmCursorRef.current = idx === -1 ? dmPoolRef.current.length : idx;
+    dmPrevTimeRef.current = nowT;
+  }, [danmakuOffsetSec]);
+
+  const toggleAutoMatchDanmaku = () => {
+    setAutoMatchDanmaku((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('kizuna_auto_danmaku', next ? '1' : '0');
+      } catch {
+        // ignore storage error
+      }
+      return next;
+    });
+  };
 
   // Online source switcher inside player
   const [srcQuery, setSrcQuery] = useState(media.title);
@@ -154,22 +184,58 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   useEffect(() => {
     const sorted = [...danmakuPool].sort((a, b) => a.time - b.time);
     dmPoolRef.current = sorted;
-    // Reset cursor to current video time
-    const nowT = videoRef.current?.currentTime ?? 0;
+    // Reset cursor to current effective video time
+    const nowT = (videoRef.current?.currentTime ?? 0) + dmOffsetRef.current;
     dmCursorRef.current = sorted.findIndex((d) => d.time >= nowT);
     if (dmCursorRef.current === -1) dmCursorRef.current = sorted.length;
+    dmPrevTimeRef.current = nowT;
   }, [danmakuPool]);
 
-  // Load local persisted danmaku for this episode on mount / episode change
+  // Load local persisted danmaku + Zero-Config Auto-Match online danmaku on episode change
   useEffect(() => {
+    let cancelled = false;
     dmActiveRef.current = [];
     dmCursorRef.current = 0;
     dmPrevTimeRef.current = 0;
-    window.kizuna
-      .getLocalDanmaku(media.id, currentEpisode.number)
-      .then((list) => setDanmakuPool(list))
-      .catch(() => setDanmakuPool([]));
-  }, [media.id, currentEpisode.number]);
+    setDanmakuOffsetSec(0);
+    setDmNotice(null);
+
+    const loadAll = async () => {
+      let localList: DanmakuItem[] = [];
+      try {
+        localList = await window.kizuna.getLocalDanmaku(media.id, currentEpisode.number);
+      } catch {
+        localList = [];
+      }
+      if (cancelled) return;
+      setDanmakuPool(localList);
+
+      if (!autoMatchDanmaku) return;
+      setDmLoading(true);
+      try {
+        const res = await window.kizuna.fetchOnlineDanmaku(
+          media.title,
+          currentEpisode.number,
+          media.bangumiId,
+          media.originalTitle,
+        );
+        if (cancelled) return;
+        setDanmakuPool((prev) => [...prev.filter((d) => d.source === 'local'), ...res.items]);
+        setDmNotice(`已自动匹配「${res.source}」（${res.items.length} 条弹幕）`);
+        showToast(`已自动挂弹幕：${res.items.length} 条（${res.source.split(' · ')[0]}）`);
+      } catch (err) {
+        if (cancelled) return;
+        setDmNotice(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!cancelled) setDmLoading(false);
+      }
+    };
+
+    loadAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [media.id, media.title, media.originalTitle, media.bangumiId, currentEpisode.number]);
 
   const persistPosition = async (sec: number, forceWatched?: boolean) => {
     if (!Number.isFinite(sec)) return;
@@ -377,7 +443,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           ctx.clearRect(0, 0, canvas.width, canvas.height);
 
           if (danmakuEnabled) {
-            const t = video.currentTime;
+            const t = video.currentTime + dmOffsetRef.current;
             // Detect manual seek
             if (Math.abs(t - dmPrevTimeRef.current) > 1.8) {
               dmActiveRef.current = [];
@@ -574,7 +640,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setDmLoading(true);
     setDmNotice(null);
     try {
-      const res = await window.kizuna.fetchOnlineDanmaku(media.title, currentEpisode.number);
+      const res = await window.kizuna.fetchOnlineDanmaku(
+        media.title,
+        currentEpisode.number,
+        media.bangumiId,
+        media.originalTitle,
+      );
       setDanmakuPool((prev) => [...prev.filter((d) => d.source === 'local'), ...res.items]);
       setDmNotice(`已匹配「${res.source}」，加载 ${res.items.length} 条弹幕`);
       showToast(`已加载 ${res.items.length} 条在线弹幕`);
@@ -700,7 +771,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 </span>
               )}
               <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px]">
-                弹幕 {danmakuPool.length} 条
+                {dmLoading ? '自动匹配弹幕中...' : `弹幕 ${danmakuPool.length} 条`}
               </span>
             </div>
           </div>
@@ -854,13 +925,31 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
             {/* Online Danmaku Loaders */}
             <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-xs">
+                <div>
+                  <div className="text-slate-200 font-medium">开播自动匹配弹幕</div>
+                  <div className="text-[10px] text-slate-400">免配置直连 B站正片 / 港澳台弹幕池</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={toggleAutoMatchDanmaku}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition ${
+                    autoMatchDanmaku
+                      ? 'bg-emerald-500/25 border border-emerald-400/40 text-emerald-200'
+                      : 'bg-white/10 text-slate-400'
+                  }`}
+                >
+                  {autoMatchDanmaku ? '已开启' : '已关闭'}
+                </button>
+              </div>
+
               <button
                 onClick={handleFetchAutoDanmaku}
                 disabled={dmLoading}
                 className="w-full py-2 px-3 rounded-xl bg-accent hover:brightness-110 text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 {dmLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudDownload className="w-3.5 h-3.5" />}
-                自动匹配在线弹幕 (弹弹play / 自定义源)
+                免配置一键匹配弹幕 (B站 / 港澳台 / 弹弹play)
               </button>
 
               <form onSubmit={handleFetchBiliDanmaku} className="flex gap-1.5">
@@ -894,8 +983,42 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               )}
             </div>
 
-            {/* Display Sliders */}
+            {/* Display Sliders & Timeline Offset */}
             <div className="space-y-3 pt-2 border-t border-white/10 text-xs">
+              <div>
+                <div className="flex justify-between text-slate-300 mb-1.5">
+                  <span>时间轴微调（对齐不同片源）</span>
+                  <span className="tabular-nums text-sky-300 font-semibold">
+                    {danmakuOffsetSec > 0 ? `+${danmakuOffsetSec}s` : `${danmakuOffsetSec}s`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1 mb-1.5">
+                  {[-5, -1, 0, 1, 5].map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      onClick={() =>
+                        setDanmakuOffsetSec((prev) =>
+                          delta === 0 ? 0 : Math.max(-30, Math.min(30, prev + delta)),
+                        )
+                      }
+                      className="py-1 rounded-md bg-white/[0.06] hover:bg-white/15 text-[11px] text-slate-200 cursor-pointer"
+                    >
+                      {delta === 0 ? '重置' : delta > 0 ? `+${delta}s` : `${delta}s`}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  min={-30}
+                  max={30}
+                  step={0.5}
+                  value={danmakuOffsetSec}
+                  onChange={(e) => setDanmakuOffsetSec(Number(e.target.value))}
+                  className="w-full accent-sky-400"
+                />
+              </div>
+
               <div>
                 <div className="flex justify-between text-slate-300 mb-1">
                   <span>透明度</span>

@@ -45,7 +45,8 @@ const api: KizunaAPI = {
   getLocalDanmaku: (mediaId, episodeNumber) => ipcRenderer.invoke('danmaku:local-list', mediaId, episodeNumber),
   sendDanmaku: (input) => ipcRenderer.invoke('danmaku:send', input),
   fetchBilibiliDanmaku: (cid) => ipcRenderer.invoke('danmaku:fetch-bili', cid),
-  fetchOnlineDanmaku: (keyword, episodeNumber) => ipcRenderer.invoke('danmaku:fetch-online', keyword, episodeNumber),
+  fetchOnlineDanmaku: (keyword, episodeNumber, bangumiId, originalTitle) =>
+    ipcRenderer.invoke('danmaku:fetch-online', keyword, episodeNumber, bangumiId, originalTitle),
   pickDanmakuFile: () => ipcRenderer.invoke('danmaku:pick-file'),
 
   // Comic Reader

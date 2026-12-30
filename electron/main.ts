@@ -510,8 +510,14 @@ function registerIpcHandlers(): void {
     ) => db.insertDanmaku(input),
   );
   ipcMain.handle('danmaku:fetch-bili', (_e, cid: string) => fetchBilibiliDanmakuByCid(cid));
-  ipcMain.handle('danmaku:fetch-online', (_e, keyword: string, episodeNumber: number) =>
-    fetchOnlineDanmakuAuto(keyword, episodeNumber, db.getPreferences()),
+  ipcMain.handle(
+    'danmaku:fetch-online',
+    (_e, keyword: string, episodeNumber: number, bangumiId?: number | null, originalTitle?: string) =>
+      fetchOnlineDanmakuAuto(keyword, episodeNumber, db.getPreferences(), {
+        cacheDir: path.join(dataDir, 'cache'),
+        bangumiId,
+        originalTitle,
+      }),
   );
   ipcMain.handle('danmaku:pick-file', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {

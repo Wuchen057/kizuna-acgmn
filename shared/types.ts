@@ -509,7 +509,12 @@ export interface KizunaAPI {
     text: string;
   }) => Promise<DanmakuItem>;
   fetchBilibiliDanmaku: (cid: string) => Promise<DanmakuItem[]>;
-  fetchOnlineDanmaku: (keyword: string, episodeNumber: number) => Promise<{ source: string; items: DanmakuItem[] }>;
+  fetchOnlineDanmaku: (
+    keyword: string,
+    episodeNumber: number,
+    bangumiId?: number | null,
+    originalTitle?: string,
+  ) => Promise<{ source: string; items: DanmakuItem[] }>;
   pickDanmakuFile: () => Promise<DanmakuItem[] | null>;
 
   // Comic Reader (Local CBZ/Folder + Online MangaDex)
