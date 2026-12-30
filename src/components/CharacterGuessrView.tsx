@@ -44,6 +44,31 @@ interface GuessrLocalStats {
 const STATS_STORAGE_KEY = 'kizuna_guessr_stats_v1';
 const CONFIG_STORAGE_KEY = 'kizuna_guessr_config_v1';
 
+// Module-level session store so switching tabs away & back resumes your ongoing round in 0ms!
+interface GuessrSessionCache {
+  roundId: string | null;
+  poolInfo: string;
+  fallbackNotice: string | null;
+  guesses: GuessrGuessFeedback[];
+  status: 'playing' | 'won' | 'lost';
+  reveal: GuessrRoundReveal | null;
+  hintData: GuessrHintResult | null;
+  unlockedTextCount: number;
+  unlockedImageHint: boolean;
+}
+
+const sessionStore: GuessrSessionCache = {
+  roundId: null,
+  poolInfo: '',
+  fallbackNotice: null,
+  guesses: [],
+  status: 'playing',
+  reveal: null,
+  hintData: null,
+  unlockedTextCount: 0,
+  unlockedImageHint: false,
+};
+
 const PRESETS: Array<{
   id: GuessrPresetId;
   label: string;
@@ -228,24 +253,37 @@ export const CharacterGuessrView: React.FC = () => {
   const [draftConfig, setDraftConfig] = useState<GuessrConfig>(loadSavedConfig);
   const [stats, setStats] = useState<GuessrLocalStats>(loadSavedStats);
 
-  // Round state
-  const [roundId, setRoundId] = useState<string | null>(null);
-  const [poolInfo, setPoolInfo] = useState<string>('');
+  // Round state (hydrated from module-level sessionStore for 0ms instant tab return!)
+  const [roundId, setRoundId] = useState<string | null>(sessionStore.roundId);
+  const [poolInfo, setPoolInfo] = useState<string>(sessionStore.poolInfo);
   const [startingRound, setStartingRound] = useState(false);
   const [roundError, setRoundError] = useState<string | null>(null);
-  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(sessionStore.fallbackNotice);
 
-  const [guesses, setGuesses] = useState<GuessrGuessFeedback[]>([]);
+  const [guesses, setGuesses] = useState<GuessrGuessFeedback[]>(sessionStore.guesses);
   const [submitting, setSubmitting] = useState(false);
-  const [status, setStatus] = useState<'playing' | 'won' | 'lost'>('playing');
-  const [reveal, setReveal] = useState<GuessrRoundReveal | null>(null);
+  const [status, setStatus] = useState<'playing' | 'won' | 'lost'>(sessionStore.status);
+  const [reveal, setReveal] = useState<GuessrRoundReveal | null>(sessionStore.reveal);
   const [showRevealModal, setShowRevealModal] = useState(false);
 
   // Hints state
-  const [hintData, setHintData] = useState<GuessrHintResult | null>(null);
+  const [hintData, setHintData] = useState<GuessrHintResult | null>(sessionStore.hintData);
   const [loadingHint, setLoadingHint] = useState(false);
-  const [unlockedTextCount, setUnlockedTextCount] = useState(0);
-  const [unlockedImageHint, setUnlockedImageHint] = useState(false);
+  const [unlockedTextCount, setUnlockedTextCount] = useState(sessionStore.unlockedTextCount);
+  const [unlockedImageHint, setUnlockedImageHint] = useState(sessionStore.unlockedImageHint);
+
+  // Keep module-level sessionStore synchronized so tab switching never resets your game
+  useEffect(() => {
+    sessionStore.roundId = roundId;
+    sessionStore.poolInfo = poolInfo;
+    sessionStore.fallbackNotice = fallbackNotice;
+    sessionStore.guesses = guesses;
+    sessionStore.status = status;
+    sessionStore.reveal = reveal;
+    sessionStore.hintData = hintData;
+    sessionStore.unlockedTextCount = unlockedTextCount;
+    sessionStore.unlockedImageHint = unlockedImageHint;
+  }, [roundId, poolInfo, fallbackNotice, guesses, status, reveal, hintData, unlockedTextCount, unlockedImageHint]);
 
   // Turn timer
   const [turnSecLeft, setTurnSecLeft] = useState<number>(0);
@@ -325,9 +363,11 @@ export const CharacterGuessrView: React.FC = () => {
     }
   }, []);
 
-  // Start first round on mount
+  // Start first round on mount ONLY if there is no active session yet
   useEffect(() => {
-    startNewRound(config);
+    if (!sessionStore.roundId) {
+      startNewRound(config);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

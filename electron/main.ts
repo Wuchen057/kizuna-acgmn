@@ -9,6 +9,7 @@ import { fetchBangumiFullSubject, fetchBangumiRelations, searchBangumiSubjects }
 import {
   getGuessrHint,
   getGuessrWorkCharacters,
+  initGuessrCacheDir,
   revealGuessrRound,
   searchGuessrCharacters,
   searchGuessrWorks,
@@ -917,6 +918,7 @@ app.whenReady().then(async () => {
   fs.mkdirSync(novelsCacheDir, { recursive: true });
   fs.mkdirSync(imdbCacheDir, { recursive: true });
   ensureAnime4kShaders(shadersDir);
+  initGuessrCacheDir(path.join(dataDir, 'cache'));
 
   db = new KizunaDatabase(dbPath);
   await db.init();

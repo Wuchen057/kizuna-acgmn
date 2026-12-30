@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   GuessrCellMatch,
   GuessrCharacterProfile,
@@ -16,7 +18,7 @@ import type {
 const BGM_API = 'https://api.bgm.tv';
 const USER_AGENT = 'Kizuna-ACGMN-Desktop/0.5.0 (https://github.com/Wuchen057/kizuna-acgmn)';
 
-async function smartFetch(url: string, init?: RequestInit, timeoutMs = 10000): Promise<Response> {
+async function smartFetch(url: string, init?: RequestInit, timeoutMs = 9000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -45,7 +47,7 @@ async function smartFetch(url: string, init?: RequestInit, timeoutMs = 10000): P
   }
 }
 
-async function bgmJson<T>(endpoint: string, init?: RequestInit, timeoutMs = 10000): Promise<T> {
+async function bgmJson<T>(endpoint: string, init?: RequestInit, timeoutMs = 9000): Promise<T> {
   const res = await smartFetch(`${BGM_API}${endpoint}`, init, timeoutMs);
   if (!res.ok) {
     throw new Error(`Bangumi 接口请求失败 (${res.status})`);
@@ -53,7 +55,10 @@ async function bgmJson<T>(endpoint: string, init?: RequestInit, timeoutMs = 1000
   return (await res.json()) as T;
 }
 
-// In-memory caches to keep repeated guesses & rounds blazing fast!
+// =========================================================================
+// PERSISTENT DISK CACHE + BACKGROUND PRE-WARM QUEUE (Instant <10ms Rounds!)
+// =========================================================================
+
 interface CachedSubjectMeta {
   id: number;
   name: string;
@@ -63,9 +68,37 @@ interface CachedSubjectMeta {
   tags: string[];
 }
 
+interface PoolWorkEntry {
+  id: number;
+  name: string;
+  date: string;
+  score: number | null;
+}
+
+interface PrefetchedTarget {
+  target: GuessrCharacterProfile;
+  sourceWorkTitle: string;
+  poolInfo: string;
+}
+
+interface PersistedGuessrCacheFile {
+  version: number;
+  savedAt: number;
+  subjects: Array<[number, CachedSubjectMeta]>;
+  characters: Array<[number, GuessrCharacterProfile]>;
+  hotPools: Array<[string, { updatedAt: number; works: PoolWorkEntry[] }]>;
+  workChars: Array<[number, Array<{ id: number; relation: string }>]>;
+  prefetched: Array<[string, PrefetchedTarget[]]>;
+}
+
 const subjectMetaCache = new Map<number, CachedSubjectMeta>();
 const characterProfileCache = new Map<number, GuessrCharacterProfile>();
-const hotPoolCache = new Map<string, Array<{ id: number; name: string; date: string; score: number | null }>>();
+const hotPoolCache = new Map<string, { updatedAt: number; works: PoolWorkEntry[] }>();
+const workCharsCache = new Map<number, Array<{ id: number; relation: string }>>();
+const prefetchedQueue = new Map<string, PrefetchedTarget[]>();
+const prefetchInFlight = new Set<string>();
+const recentTargetIds: number[] = [];
+
 const activeRounds = new Map<
   string,
   {
@@ -75,6 +108,71 @@ const activeRounds = new Map<
     createdAt: number;
   }
 >();
+
+let cacheFilePath: string | null = null;
+let cacheLoaded = false;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function initGuessrCacheDir(cacheDir: string): void {
+  cacheFilePath = path.join(cacheDir, 'guessr-cache.json');
+  if (cacheLoaded) return;
+  cacheLoaded = true;
+  if (!fs.existsSync(cacheFilePath)) return;
+
+  try {
+    const raw = JSON.parse(fs.readFileSync(cacheFilePath, 'utf8')) as PersistedGuessrCacheFile;
+    if (raw?.version !== 1) return;
+    const now = Date.now();
+    const maxPoolAgeMs = 14 * 24 * 60 * 60 * 1000;
+
+    for (const [id, meta] of raw.subjects ?? []) subjectMetaCache.set(id, meta);
+    for (const [id, prof] of raw.characters ?? []) characterProfileCache.set(id, prof);
+    for (const [key, entry] of raw.hotPools ?? []) {
+      if (now - entry.updatedAt < maxPoolAgeMs && entry.works.length > 0) {
+        hotPoolCache.set(key, entry);
+      }
+    }
+    for (const [id, list] of raw.workChars ?? []) workCharsCache.set(id, list);
+    for (const [key, list] of raw.prefetched ?? []) {
+      if (Array.isArray(list) && list.length > 0) {
+        prefetchedQueue.set(key, list.slice(0, 4));
+      }
+    }
+  } catch {
+    // ignore corrupted cache file
+  }
+}
+
+function saveCacheNow(): void {
+  if (!cacheFilePath) return;
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  try {
+    const payload: PersistedGuessrCacheFile = {
+      version: 1,
+      savedAt: Date.now(),
+      subjects: Array.from(subjectMetaCache.entries()).slice(-800),
+      characters: Array.from(characterProfileCache.entries()).slice(-500),
+      hotPools: Array.from(hotPoolCache.entries()).slice(-16),
+      workChars: Array.from(workCharsCache.entries()).slice(-400),
+      prefetched: Array.from(prefetchedQueue.entries()).slice(-12),
+    };
+    fs.mkdirSync(path.dirname(cacheFilePath), { recursive: true });
+    const tmp = `${cacheFilePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmp, cacheFilePath);
+  } catch {
+    // ignore disk write failure
+  }
+}
+
+function scheduleSaveCache(): void {
+  if (!cacheFilePath) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveCacheNow, 400);
+}
 
 const NOISE_TAGS = new Set([
   '日本',
@@ -131,7 +229,7 @@ async function fetchSubjectMeta(subjectId: number): Promise<CachedSubjectMeta | 
   const cached = subjectMetaCache.get(subjectId);
   if (cached) return cached;
   try {
-    const sub = await bgmJson<any>(`/v0/subjects/${subjectId}`, undefined, 7000);
+    const sub = await bgmJson<any>(`/v0/subjects/${subjectId}`, undefined, 6500);
     const date = String(sub?.date ?? '');
     const tags: string[] = Array.isArray(sub?.tags)
       ? sub.tags
@@ -148,6 +246,7 @@ async function fetchSubjectMeta(subjectId: number): Promise<CachedSubjectMeta | 
       tags,
     };
     subjectMetaCache.set(subjectId, meta);
+    scheduleSaveCache();
     return meta;
   } catch {
     return null;
@@ -159,16 +258,15 @@ export async function fetchEnrichedCharacterProfile(characterId: number): Promis
   if (cached) return cached;
 
   const [detail, subjectsRaw, personsRaw] = await Promise.all([
-    bgmJson<any>(`/v0/characters/${characterId}`, undefined, 9000),
-    bgmJson<any[]>(`/v0/characters/${characterId}/subjects`, undefined, 9000).catch(() => []),
-    bgmJson<any[]>(`/v0/characters/${characterId}/persons`, undefined, 9000).catch(() => []),
+    bgmJson<any>(`/v0/characters/${characterId}`, undefined, 8000),
+    bgmJson<any[]>(`/v0/characters/${characterId}/subjects`, undefined, 8000).catch(() => []),
+    bgmJson<any[]>(`/v0/characters/${characterId}/persons`, undefined, 8000).catch(() => []),
   ]);
 
   const name = String(detail?.name ?? `Character #${characterId}`);
   const nameCn = extractCnNameFromInfobox(detail?.infobox) || name;
   const avatar = String(detail?.images?.medium || detail?.images?.grid || detail?.images?.large || '');
 
-  // Gender from detail.gender or infobox['性别']
   let rawGender = detail?.gender;
   if (!rawGender && Array.isArray(detail?.infobox)) {
     const gRow = detail.infobox.find((x: any) => x?.key === '性别');
@@ -178,7 +276,6 @@ export async function fetchEnrichedCharacterProfile(characterId: number): Promis
   const collects = Number(detail?.stat?.collects ?? 0);
   const summary = String(detail?.summary ?? '').trim();
 
-  // Deduplicate anime subjects (type === 2)
   const animeSubsRaw = (Array.isArray(subjectsRaw) ? subjectsRaw : []).filter((s) => Number(s?.type) === 2);
   const uniqueSubMap = new Map<number, { id: number; name: string; role: string }>();
   for (const s of animeSubsRaw) {
@@ -191,10 +288,22 @@ export async function fetchEnrichedCharacterProfile(characterId: number): Promis
     });
   }
 
-  // Enrich up to 7 anime subjects concurrently to get accurate years, maxScore, and work tags
+  // Enrich at most 2 uncached anime subjects (first + last) to avoid Bangumi API rate-limit spikes!
+  // Any already-cached subjects (including the source work from hotPool!) resolve in 0ms.
   const uniqueSubs = Array.from(uniqueSubMap.values());
-  const toFetch = uniqueSubs.slice(0, 7);
-  const metas = await Promise.all(toFetch.map((s) => fetchSubjectMeta(s.id)));
+  const uncachedIds: number[] = [];
+  if (uniqueSubs.length > 0 && !subjectMetaCache.has(uniqueSubs[0].id)) {
+    uncachedIds.push(uniqueSubs[0].id);
+  }
+  if (uniqueSubs.length > 1) {
+    const lastId = uniqueSubs[uniqueSubs.length - 1].id;
+    if (!subjectMetaCache.has(lastId) && !uncachedIds.includes(lastId)) {
+      uncachedIds.push(lastId);
+    }
+  }
+  if (uncachedIds.length > 0) {
+    await Promise.all(uncachedIds.map((id) => fetchSubjectMeta(id)));
+  }
 
   const animeWorks: GuessrCharacterProfile['animeWorks'] = [];
   const years: number[] = [];
@@ -203,7 +312,7 @@ export async function fetchEnrichedCharacterProfile(characterId: number): Promis
 
   for (let i = 0; i < uniqueSubs.length; i++) {
     const base = uniqueSubs[i];
-    const meta = i < metas.length ? metas[i] : subjectMetaCache.get(base.id) ?? null;
+    const meta = subjectMetaCache.get(base.id) ?? null;
     const date = meta?.date ?? '';
     const score = meta?.score ?? null;
     animeWorks.push({
@@ -224,7 +333,6 @@ export async function fetchEnrichedCharacterProfile(characterId: number): Promis
     }
   }
 
-  // Extract unique anime CVs (subject_type === 2)
   const cvSet = new Set<string>();
   for (const p of Array.isArray(personsRaw) ? personsRaw : []) {
     if (Number(p?.subject_type) === 2 && p?.name) {
@@ -238,7 +346,6 @@ export async function fetchEnrichedCharacterProfile(characterId: number): Promis
   }
   const cvs = Array.from(cvSet).slice(0, 3);
 
-  // Top 6 genre/work tags sorted by frequency
   const tags = Array.from(tagFreq.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
@@ -263,55 +370,91 @@ export async function fetchEnrichedCharacterProfile(characterId: number): Promis
   };
 
   characterProfileCache.set(characterId, profile);
+  scheduleSaveCache();
   return profile;
+}
+
+async function fetchSingleHotPage(
+  yearStart: number,
+  yearEnd: number,
+  offset: number,
+  limit: number,
+): Promise<PoolWorkEntry[]> {
+  const res = await bgmJson<{ data?: any[] }>(`/v0/search/subjects?limit=${limit}&offset=${offset}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      keyword: '',
+      sort: 'heat',
+      filter: {
+        type: [2],
+        air_date: [`>=${yearStart}-01-01`, `<=${yearEnd}-12-31`],
+      },
+    }),
+  });
+  const list: PoolWorkEntry[] = [];
+  for (const s of res?.data ?? []) {
+    const id = Number(s.id);
+    if (!id) continue;
+    const date = String(s.date ?? '');
+    const score = s.rating?.score ? Number(s.rating.score) : null;
+    const name = String(s.name_cn || s.name || '');
+    list.push({ id, name, date, score });
+    if (!subjectMetaCache.has(id)) {
+      const tags: string[] = Array.isArray(s.tags)
+        ? s.tags
+            .slice(0, 10)
+            .map((t: any) => String(t?.name ?? '').trim())
+            .filter((t: string) => t && !/^\d{4}年?(\d{1,2}月)?$/.test(t) && !NOISE_TAGS.has(t))
+        : [];
+      subjectMetaCache.set(id, { id, name, date, year: parseYear(date), score, tags });
+    }
+  }
+  return list;
 }
 
 async function fetchHotAnimePool(
   yearStart: number,
   yearEnd: number,
   topN: number,
-): Promise<Array<{ id: number; name: string; date: string; score: number | null }>> {
+  fastSinglePageIfUncached = false,
+): Promise<PoolWorkEntry[]> {
   const safeTopN = Math.max(10, Math.min(200, topN));
   const cacheKey = `${yearStart}_${yearEnd}_${safeTopN}`;
   const cached = hotPoolCache.get(cacheKey);
-  if (cached && cached.length > 0) return cached;
+  if (cached && cached.works.length > 0) return cached.works;
 
   const pageSize = 20;
   const pages = Math.min(10, Math.ceil(safeTopN / pageSize));
-  const collected: Array<{ id: number; name: string; date: string; score: number | null }> = [];
 
+  if (fastSinglePageIfUncached && pages > 1) {
+    // Fast-path for cold first round: fetch 1 random page immediately (~400ms) without flooding Bangumi API!
+    const randomPage = Math.floor(Math.random() * pages);
+    const firstBatch = await fetchSingleHotPage(
+      yearStart,
+      yearEnd,
+      randomPage * pageSize,
+      Math.min(pageSize, safeTopN - randomPage * pageSize),
+    );
+    if (firstBatch.length > 0) {
+      // Cache this initial page right away so subsequent draws are instant, then top up later
+      hotPoolCache.set(cacheKey, { updatedAt: Date.now(), works: firstBatch });
+      scheduleSaveCache();
+      return firstBatch;
+    }
+  }
+
+  const collected: PoolWorkEntry[] = [];
+  const seen = new Set<number>();
   await Promise.all(
     Array.from({ length: pages }, (_, idx) => {
       const offset = idx * pageSize;
       const limit = Math.min(pageSize, safeTopN - offset);
-      return bgmJson<{ data?: any[] }>(`/v0/search/subjects?limit=${limit}&offset=${offset}`, {
-        method: 'POST',
-        body: JSON.stringify({
-          keyword: '',
-          sort: 'heat',
-          filter: {
-            type: [2],
-            air_date: [`>=${yearStart}-01-01`, `<=${yearEnd}-12-31`],
-          },
-        }),
-      })
-        .then((res) => {
-          for (const s of res?.data ?? []) {
-            const id = Number(s.id);
-            if (!id) continue;
-            const date = String(s.date ?? '');
-            const score = s.rating?.score ? Number(s.rating.score) : null;
-            const name = String(s.name_cn || s.name || '');
-            collected.push({ id, name, date, score });
-            // Pre-warm subjectMetaCache with tags from search results!
-            if (!subjectMetaCache.has(id)) {
-              const tags: string[] = Array.isArray(s.tags)
-                ? s.tags
-                    .slice(0, 10)
-                    .map((t: any) => String(t?.name ?? '').trim())
-                    .filter((t: string) => t && !/^\d{4}年?(\d{1,2}月)?$/.test(t) && !NOISE_TAGS.has(t))
-                : [];
-              subjectMetaCache.set(id, { id, name, date, year: parseYear(date), score, tags });
+      return fetchSingleHotPage(yearStart, yearEnd, offset, limit)
+        .then((batch) => {
+          for (const item of batch) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              collected.push(item);
             }
           }
         })
@@ -320,21 +463,40 @@ async function fetchHotAnimePool(
   );
 
   if (collected.length > 0) {
-    hotPoolCache.set(cacheKey, collected);
+    hotPoolCache.set(cacheKey, { updatedAt: Date.now(), works: collected });
+    scheduleSaveCache();
   }
   return collected;
 }
 
-export async function startGuessrRound(
+function buildConfigQueueKey(config: GuessrConfig, libraryCount: number): string {
+  if (config.poolSource === 'my_library' && libraryCount >= 2) {
+    return `lib_${libraryCount}_${config.onlyProtagonists ? 'p' : 'a'}`;
+  }
+  return `bgm_${config.yearStart}_${config.yearEnd}_${config.topN}_${config.onlyProtagonists ? 'p' : 'a'}`;
+}
+
+async function fetchWorkCharacterIds(subjectId: number): Promise<Array<{ id: number; relation: string }>> {
+  const cached = workCharsCache.get(subjectId);
+  if (cached && cached.length > 0) return cached;
+  const chars = await bgmJson<any[]>(`/v0/subjects/${subjectId}/characters`, undefined, 7500);
+  if (!Array.isArray(chars) || chars.length === 0) return [];
+  const mapped = chars
+    .filter((c) => Number(c?.id) > 0)
+    .slice(0, 20)
+    .map((c) => ({ id: Number(c.id), relation: String(c?.relation ?? '') }));
+  if (mapped.length > 0) {
+    workCharsCache.set(subjectId, mapped);
+    scheduleSaveCache();
+  }
+  return mapped;
+}
+
+async function drawOneTarget(
   config: GuessrConfig,
   libraryAnime: Array<{ bangumiId: number; title: string }>,
-): Promise<GuessrRoundStartResult> {
-  // Prune old rounds (> 2 hours)
-  const now = Date.now();
-  for (const [k, v] of activeRounds.entries()) {
-    if (now - v.createdAt > 2 * 60 * 60 * 1000) activeRounds.delete(k);
-  }
-
+  fastMode = false,
+): Promise<{ picked: PrefetchedTarget; fallbackNotice?: string }> {
   let candidateWorks: Array<{ id: number; name: string }> = [];
   let poolInfo = '';
   let fallbackNotice: string | undefined;
@@ -345,14 +507,14 @@ export async function startGuessrRound(
       candidateWorks = valid.map((a) => ({ id: a.bangumiId, name: a.title }));
       poolInfo = `我的追番库（${valid.length} 部动画 · ${config.onlyProtagonists ? '仅主角' : '主角+配角'}）`;
     } else {
-      fallbackNotice = '你的追番库中绑定 Bangumi ID 的动画不足 2 部，已自动切换为 2016–2026 热门动画池';
+      fallbackNotice = '你的追番库中绑定 Bangumi ID 的动画不足 2 部，已自动切换为热门动画池';
     }
   }
 
   if (candidateWorks.length === 0) {
-    const hot = await fetchHotAnimePool(config.yearStart, config.yearEnd, config.topN);
+    const hot = await fetchHotAnimePool(config.yearStart, config.yearEnd, config.topN, fastMode);
     candidateWorks = hot.map((h) => ({ id: h.id, name: h.name }));
-    poolInfo = `${config.yearStart}–${config.yearEnd} 热门动画前 ${candidateWorks.length} 部 · ${
+    poolInfo = `${config.yearStart}–${config.yearEnd} 热门动画前 ${Math.max(candidateWorks.length, config.topN)} 部 · ${
       config.onlyProtagonists ? '仅主角' : '主角+配角'
     }`;
   }
@@ -361,36 +523,28 @@ export async function startGuessrRound(
     throw new Error('未能从 Bangumi 拉取到符合条件的作品池，请检查网络连接或放宽年份范围');
   }
 
-  // Try up to 6 random works to pick a clean character with avatar & metadata
   for (let attempt = 0; attempt < 6; attempt++) {
     const pickWork = candidateWorks[Math.floor(Math.random() * candidateWorks.length)];
     try {
-      const chars = await bgmJson<any[]>(`/v0/subjects/${pickWork.id}/characters`, undefined, 8000);
-      if (!Array.isArray(chars) || chars.length === 0) continue;
+      const chars = await fetchWorkCharacterIds(pickWork.id);
+      if (chars.length === 0) continue;
 
       let pool = config.onlyProtagonists
-        ? chars.filter((c) => c?.relation === '主角')
-        : chars.filter((c) => c?.relation === '主角' || c?.relation === '配角').slice(0, 12);
+        ? chars.filter((c) => c.relation === '主角')
+        : chars.filter((c) => c.relation === '主角' || c.relation === '配角').slice(0, 12);
 
       if (pool.length === 0) pool = chars.slice(0, 6);
-      const picked = pool[Math.floor(Math.random() * pool.length)];
-      if (!picked?.id) continue;
+      // Avoid repeating very recent targets when possible
+      const freshPool = pool.filter((c) => !recentTargetIds.includes(c.id));
+      const finalPool = freshPool.length > 0 ? freshPool : pool;
+      const pickedChar = finalPool[Math.floor(Math.random() * finalPool.length)];
+      if (!pickedChar?.id) continue;
 
-      const profile = await fetchEnrichedCharacterProfile(Number(picked.id));
+      const profile = await fetchEnrichedCharacterProfile(pickedChar.id);
       if (!profile.avatar && attempt < 4) continue;
 
-      const roundId = crypto.randomUUID();
-      activeRounds.set(roundId, {
-        target: profile,
-        sourceWorkTitle: pickWork.name,
-        config,
-        createdAt: Date.now(),
-      });
-
       return {
-        roundId,
-        poolInfo,
-        maxGuesses: config.maxGuesses,
+        picked: { target: profile, sourceWorkTitle: pickWork.name, poolInfo },
         fallbackNotice,
       };
     } catch {
@@ -399,6 +553,122 @@ export async function startGuessrRound(
   }
 
   throw new Error('抽题多次超时，请点击重试');
+}
+
+/**
+ * Quietly refills the background prefetch queue (up to 4 ready-to-play mystery targets)
+ * one-by-one so Bangumi never throttles us and every subsequent round / cold restart starts in < 5ms!
+ */
+function refillPrefetchQueueInBackground(
+  queueKey: string,
+  config: GuessrConfig,
+  libraryAnime: Array<{ bangumiId: number; title: string }>,
+): void {
+  const existing = prefetchedQueue.get(queueKey) ?? [];
+  if (existing.length >= 4 || prefetchInFlight.has(queueKey)) return;
+
+  prefetchInFlight.add(queueKey);
+  (async () => {
+    try {
+      // Expand hotPool in background if we only cached the first fast page so far
+      const safeTopN = Math.max(10, Math.min(200, config.topN));
+      const poolKey = `${config.yearStart}_${config.yearEnd}_${safeTopN}`;
+      const existingPool = hotPoolCache.get(poolKey);
+      if (config.poolSource === 'bangumi' && (!existingPool || existingPool.works.length < Math.min(safeTopN, 40))) {
+        const extraOffset = existingPool ? existingPool.works.length : 0;
+        if (extraOffset < safeTopN) {
+          try {
+            const extra = await fetchSingleHotPage(
+              config.yearStart,
+              config.yearEnd,
+              extraOffset,
+              Math.min(20, safeTopN - extraOffset),
+            );
+            if (extra.length > 0) {
+              const merged = [...(existingPool?.works ?? [])];
+              const seen = new Set(merged.map((w) => w.id));
+              for (const w of extra) {
+                if (!seen.has(w.id)) merged.push(w);
+              }
+              hotPoolCache.set(poolKey, { updatedAt: Date.now(), works: merged });
+              saveCacheNow();
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const needed = 4 - (prefetchedQueue.get(queueKey)?.length ?? 0);
+      for (let i = 0; i < needed; i++) {
+        const { picked } = await drawOneTarget(config, libraryAnime, false);
+        const list = prefetchedQueue.get(queueKey) ?? [];
+        if (!list.some((x) => x.target.id === picked.target.id)) {
+          list.push(picked);
+          prefetchedQueue.set(queueKey, list);
+          saveCacheNow();
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch {
+      // background prefetch failure is silent
+    } finally {
+      prefetchInFlight.delete(queueKey);
+    }
+  })();
+}
+
+export async function startGuessrRound(
+  config: GuessrConfig,
+  libraryAnime: Array<{ bangumiId: number; title: string }>,
+): Promise<GuessrRoundStartResult> {
+  const now = Date.now();
+  for (const [k, v] of activeRounds.entries()) {
+    if (now - v.createdAt > 2 * 60 * 60 * 1000) activeRounds.delete(k);
+  }
+
+  const validLibCount = libraryAnime.filter((a) => a.bangumiId > 0).length;
+  const queueKey = buildConfigQueueKey(config, validLibCount);
+
+  // Instant 0ms hit from persistent pre-warmed queue!
+  const queued = prefetchedQueue.get(queueKey);
+  let chosen: PrefetchedTarget | null = null;
+  let fallbackNotice: string | undefined;
+
+  if (queued && queued.length > 0) {
+    chosen = queued.shift()!;
+    prefetchedQueue.set(queueKey, queued);
+    scheduleSaveCache();
+    if (config.poolSource === 'my_library' && validLibCount < 2) {
+      fallbackNotice = '你的追番库中绑定 Bangumi ID 的动画不足 2 部，已自动切换为热门动画池';
+    }
+  } else {
+    // Cold miss: use fast single-page draw so even the very first round ever is snappy!
+    const drawn = await drawOneTarget(config, libraryAnime, true);
+    chosen = drawn.picked;
+    fallbackNotice = drawn.fallbackNotice;
+  }
+
+  recentTargetIds.push(chosen.target.id);
+  if (recentTargetIds.length > 25) recentTargetIds.shift();
+
+  const roundId = crypto.randomUUID();
+  activeRounds.set(roundId, {
+    target: chosen.target,
+    sourceWorkTitle: chosen.sourceWorkTitle,
+    config,
+    createdAt: Date.now(),
+  });
+
+  // Immediately pre-warm the next 3 rounds silently in the background!
+  refillPrefetchQueueInBackground(queueKey, config, libraryAnime);
+
+  return {
+    roundId,
+    poolInfo: chosen.poolInfo,
+    maxGuesses: config.maxGuesses,
+    fallbackNotice,
+  };
 }
 
 export async function searchGuessrCharacters(query: string): Promise<GuessrCharacterSearchHit[]> {
@@ -562,7 +832,6 @@ export async function getGuessrHint(
   const { target } = round;
   const candidates: string[] = [];
 
-  // Extract masked bio sentences
   if (target.summary) {
     const masked = maskCharacterNames(target.summary, target);
     const sentences = masked
@@ -574,7 +843,6 @@ export async function getGuessrHint(
     }
   }
 
-  // Fallback structured clues if bio is sparse
   if (target.tags.length > 0) {
     candidates.push(`所属作品核心标签包含：${target.tags.slice(0, 3).join(' / ')}`);
   }
