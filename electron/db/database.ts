@@ -791,6 +791,53 @@ export class KizunaDatabase {
     this.persist();
   }
 
+  batchUpdateMediaStatus(ids: number[], status: MediaStatus): number {
+    const cleanIds = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
+    if (cleanIds.length === 0) return 0;
+    const now = new Date().toISOString();
+    this.execRaw('BEGIN TRANSACTION;');
+    try {
+      for (const id of cleanIds) {
+        const existing = this.getMediaById(id);
+        if (!existing) continue;
+        let finishedAt = existing.finishedAt;
+        if (status === 'completed' && !finishedAt) {
+          finishedAt = now;
+          this.recordActivity(existing.id, existing.mediaType, 'complete');
+        } else if (status !== 'completed') {
+          finishedAt = null;
+        }
+        this.run(
+          `UPDATE media_items SET status = ?, finished_at = ?, updated_at = ? WHERE id = ?`,
+          [status, finishedAt, now, id],
+        );
+      }
+      this.execRaw('COMMIT;');
+    } catch (err) {
+      this.execRaw('ROLLBACK;');
+      throw err;
+    }
+    this.persist();
+    return cleanIds.length;
+  }
+
+  batchDeleteMedia(ids: number[]): number {
+    const cleanIds = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
+    if (cleanIds.length === 0) return 0;
+    this.execRaw('BEGIN TRANSACTION;');
+    try {
+      for (const id of cleanIds) {
+        this.run('DELETE FROM media_items WHERE id = ?', [id]);
+      }
+      this.execRaw('COMMIT;');
+    } catch (err) {
+      this.execRaw('ROLLBACK;');
+      throw err;
+    }
+    this.persist();
+    return cleanIds.length;
+  }
+
   getEpisodeById(id: number): MediaEpisode | null {
     const row = this.queryOne('SELECT * FROM media_episodes WHERE id = ?', [id]);
     return row ? this.mapEpisodeRow(row) : null;

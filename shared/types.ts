@@ -430,6 +430,8 @@ export interface KizunaAPI {
   getMediaDetail: (id: number) => Promise<MediaDetailBundle | null>;
   createManualMedia: (input: CreateManualMediaInput) => Promise<MediaItem>;
   updateMedia: (input: UpdateMediaInput) => Promise<MediaItem>;
+  batchUpdateMediaStatus: (ids: number[], status: MediaStatus) => Promise<number>;
+  batchDeleteMedia: (ids: number[]) => Promise<number>;
   savePlayState: (mediaId: number, state: LastPlayState) => Promise<void>;
   deleteMedia: (id: number) => Promise<void>;
 

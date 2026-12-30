@@ -326,6 +326,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle('media:detail', (_e, id: number) => db.getMediaDetail(id));
   ipcMain.handle('media:create-manual', (_e, input: CreateManualMediaInput) => db.createManualMedia(input));
   ipcMain.handle('media:update', (_e, input: UpdateMediaInput) => db.updateMedia(input));
+  ipcMain.handle('media:batch-update-status', (_e, ids: number[], status: MediaStatus) =>
+    db.batchUpdateMediaStatus(ids, status),
+  );
+  ipcMain.handle('media:batch-delete', (_e, ids: number[]) => db.batchDeleteMedia(ids));
   ipcMain.handle('media:save-play-state', (_e, mediaId: number, state: LastPlayState) =>
     db.savePlayState(mediaId, state),
   );

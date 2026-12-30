@@ -9,6 +9,8 @@ const api: KizunaAPI = {
   getMediaDetail: (id) => ipcRenderer.invoke('media:detail', id),
   createManualMedia: (input) => ipcRenderer.invoke('media:create-manual', input),
   updateMedia: (input) => ipcRenderer.invoke('media:update', input),
+  batchUpdateMediaStatus: (ids, status) => ipcRenderer.invoke('media:batch-update-status', ids, status),
+  batchDeleteMedia: (ids) => ipcRenderer.invoke('media:batch-delete', ids),
   savePlayState: (mediaId, state) => ipcRenderer.invoke('media:save-play-state', mediaId, state),
   deleteMedia: (id) => ipcRenderer.invoke('media:delete', id),
 
