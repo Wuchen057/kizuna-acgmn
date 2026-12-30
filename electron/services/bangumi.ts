@@ -19,16 +19,62 @@ function mediaTypeToBgmType(mediaType: MediaType): number {
   }
 }
 
-function bgmTypeToMediaType(bgmType: number, fallback: MediaType = 'anime', tags: string[] = []): MediaType {
+function bgmTypeToMediaType(bgmType: number, fallback: MediaType = 'anime', hints: string[] = []): MediaType {
   if (bgmType === 2) return 'anime';
   if (bgmType === 3) return 'music';
   if (bgmType === 1) {
-    const joined = tags.join(' ').toLowerCase();
-    if (joined.includes('轻小说') || joined.includes('小说') || joined.includes('novel')) return 'novel';
+    const joined = hints.join(' ').toLowerCase();
+    if (
+      joined.includes('轻小说') ||
+      joined.includes('小说') ||
+      joined.includes('小説') ||
+      joined.includes('novel') ||
+      joined.includes('文库') ||
+      joined.includes('文庫')
+    ) {
+      return 'novel';
+    }
     if (joined.includes('漫画') || joined.includes('manga') || joined.includes('comic')) return 'comic';
     return fallback === 'novel' ? 'novel' : 'comic';
   }
   return fallback;
+}
+
+function relationPriority(relationType: string, bgmType: number): number {
+  const rel = relationType.trim();
+  if (['续集', '前传', '原作', '番外篇', '主线故事', '总集篇', '相同世界观', '衍生'].includes(rel)) return 100;
+  if (['书籍', '画集', '单行本'].includes(rel)) return 85;
+  if (['片头曲', '片尾曲', '原声集', '插入歌', '角色歌', '印象曲', '主题歌'].includes(rel)) return 75;
+  if (bgmType === 2) return 70;
+  if (bgmType === 1) return 60;
+  if (bgmType === 3) return 55;
+  return 30;
+}
+
+export async function fetchBangumiRelations(bangumiId: number, fallbackMediaType: MediaType = 'anime') {
+  const relsRes = await bgmFetch<Array<Record<string, any>>>(`/v0/subjects/${bangumiId}/subjects`);
+  const list = Array.isArray(relsRes) ? relsRes : [];
+
+  return list
+    .filter((r: any) => [1, 2, 3].includes(Number(r.type)))
+    .sort((a: any, b: any) => {
+      const pa = relationPriority(String(a.relation ?? ''), Number(a.type));
+      const pb = relationPriority(String(b.relation ?? ''), Number(b.type));
+      return pb - pa;
+    })
+    .slice(0, 30)
+    .map((r: any) => {
+      const title = String(r.name_cn || r.name || '');
+      const origName = String(r.name || '');
+      const relType = String(r.relation ?? '关联作品');
+      return {
+        targetBangumiId: Number(r.id),
+        relationType: relType,
+        title,
+        mediaType: bgmTypeToMediaType(Number(r.type), fallbackMediaType, [relType, title, origName]),
+        coverUrl: String(r.images?.common || r.images?.medium || r.images?.large || ''),
+      };
+    });
 }
 
 async function bgmFetch<T>(endpoint: string, init?: RequestInit): Promise<T> {
@@ -147,13 +193,13 @@ export async function downloadCoverToCache(coverUrl: string, cacheDir: string, k
 }
 
 export async function fetchBangumiFullSubject(bangumiId: number, mediaType: MediaType, cacheDir: string) {
-  const [subject, epsRes, charsRes, relsRes] = await Promise.all([
+  const [subject, epsRes, charsRes, relations] = await Promise.all([
     bgmFetch<Record<string, any>>(`/v0/subjects/${bangumiId}`),
     bgmFetch<{ data?: Array<Record<string, any>> }>(`/v0/episodes?subject_id=${bangumiId}&type=0&limit=100`).catch(
       () => ({ data: [] }),
     ),
     bgmFetch<Array<Record<string, any>>>(`/v0/subjects/${bangumiId}/characters`).catch(() => []),
-    bgmFetch<Array<Record<string, any>>>(`/v0/subjects/${bangumiId}/relations`).catch(() => []),
+    fetchBangumiRelations(bangumiId, mediaType).catch(() => []),
   ]);
 
   const coverUrl = String(subject.images?.large || subject.images?.common || subject.images?.medium || '');
@@ -196,17 +242,6 @@ export async function fetchBangumiFullSubject(bangumiId: number, mediaType: Medi
     airDate: String(ep.airdate ?? ''),
     duration: String(ep.duration ?? ''),
   }));
-
-  const relations = (Array.isArray(relsRes) ? relsRes : [])
-    .filter((r: any) => [1, 2, 3].includes(Number(r.type)))
-    .slice(0, 14)
-    .map((r: any) => ({
-      targetBangumiId: Number(r.id),
-      relationType: String(r.relation ?? '关联作品'),
-      title: String(r.name_cn || r.name || ''),
-      mediaType: bgmTypeToMediaType(Number(r.type), mediaType, [String(r.relation ?? '')]),
-      coverUrl: String(r.images?.common || r.images?.medium || r.images?.large || ''),
-    }));
 
   const totalUnits =
     Number(subject.total_episodes || subject.eps || episodes.length || 0) || null;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { KizunaDatabase } from './db/database';
-import { fetchBangumiFullSubject, searchBangumiSubjects } from './services/bangumi';
+import { fetchBangumiFullSubject, fetchBangumiRelations, searchBangumiSubjects } from './services/bangumi';
 import {
   autoMatchImdbSeries,
   getImdbCacheStatus,
@@ -359,6 +359,12 @@ function registerIpcHandlers(): void {
     const full = await fetchBangumiFullSubject(existing.bangumiId, existing.mediaType, cacheDir);
     db.upsertFromBangumi(full);
     return db.getMediaDetail(mediaId);
+  });
+  ipcMain.handle('bangumi:sync-relations', async (_e, mediaId: number) => {
+    const existing = db.getMediaById(mediaId);
+    if (!existing?.bangumiId) throw new Error('该作品未绑定 Bangumi 条目 ID');
+    const relations = await fetchBangumiRelations(existing.bangumiId, existing.mediaType);
+    return db.replaceMediaRelations(mediaId, relations);
   });
 
   // IMDb Official Episode Ratings (datasets.imdbws.com)

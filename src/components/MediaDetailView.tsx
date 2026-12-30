@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -134,6 +134,48 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [noteContent, setNoteContent] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const [importingRelId, setImportingRelId] = useState<number | null>(null);
+  const [syncingRelations, setSyncingRelations] = useState(false);
+  const [relationFilter, setRelationFilter] = useState<'all' | 'collected' | 'anime' | 'comic' | 'novel' | 'music'>('all');
+  const autoSyncedRelIdsRef = useRef<Set<number>>(new Set());
+
+  // Automatically backfill Bangumi cross-media relations for existing library items that had 0 rows
+  useEffect(() => {
+    setRelationFilter('all');
+    if (item.bangumiId && relations.length === 0 && !autoSyncedRelIdsRef.current.has(item.id)) {
+      autoSyncedRelIdsRef.current.add(item.id);
+      setSyncingRelations(true);
+      window.kizuna
+        .syncBangumiRelations(item.id)
+        .then((list) => {
+          if (list.length > 0) return onRefresh();
+        })
+        .catch(() => {})
+        .finally(() => setSyncingRelations(false));
+    }
+  }, [item.id, item.bangumiId, relations.length]);
+
+  const handleSyncRelationsManual = async () => {
+    if (!item.bangumiId) {
+      showToast('该作品未绑定 Bangumi ID，无法自动拉取关联条目');
+      return;
+    }
+    setSyncingRelations(true);
+    try {
+      const list = await window.kizuna.syncBangumiRelations(item.id);
+      await onRefresh();
+      showToast(`已从 Bangumi 同步 ${list.length} 条跨媒介关联作品`);
+    } catch (err) {
+      showToast(`同步关联失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSyncingRelations(false);
+    }
+  };
+
+  const filteredRelations = useMemo(() => {
+    if (relationFilter === 'all') return relations;
+    if (relationFilter === 'collected') return relations.filter((r) => r.targetMediaId != null);
+    return relations.filter((r) => r.mediaType === relationFilter);
+  }, [relations, relationFilter]);
 
   // IMDb Official Episode Ratings state
   const [imdbSyncing, setImdbSyncing] = useState(false);
@@ -1907,17 +1949,79 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
         {/* ==================== TAB 4: CROSS-MEDIA RELATIONS ==================== */}
         {activeTab === 'relations' && (
-          <div className="space-y-3">
-            <p className="text-xs text-slate-400">
-              跨媒介 IP 联动：发现原作漫画、轻小说、OST 音乐专辑与续篇，一键拉取入库或直接跳转。
-            </p>
-            {relations.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/10 p-10 text-center text-xs text-slate-400">
-                暂无关联条目。
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-slate-400">
+                跨媒介 IP 联动：自动发现续篇/前传动画、原作漫画、轻小说与 OP/ED/OST 音乐专辑，支持一键入库或直达跳转。
+              </p>
+              {item.bangumiId && (
+                <button
+                  type="button"
+                  disabled={syncingRelations}
+                  onClick={handleSyncRelationsManual}
+                  className="px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/14 border border-white/10 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingRelations ? 'animate-spin text-accent' : ''}`} />
+                  {syncingRelations ? '同步关联中...' : '同步最新关联'}
+                </button>
+              )}
+            </div>
+
+            {relations.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { key: 'all', label: '全部', count: relations.length },
+                    {
+                      key: 'collected',
+                      label: '已在基地',
+                      count: relations.filter((r) => r.targetMediaId != null).length,
+                    },
+                    { key: 'anime', label: '动画', count: relations.filter((r) => r.mediaType === 'anime').length },
+                    { key: 'comic', label: '漫画', count: relations.filter((r) => r.mediaType === 'comic').length },
+                    { key: 'novel', label: '轻小说', count: relations.filter((r) => r.mediaType === 'novel').length },
+                    { key: 'music', label: '音乐', count: relations.filter((r) => r.mediaType === 'music').length },
+                  ] as const
+                )
+                  .filter((f) => f.key === 'all' || f.count > 0)
+                  .map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setRelationFilter(f.key)}
+                      className={`px-3 py-1 rounded-xl text-xs font-medium transition cursor-pointer ${
+                        relationFilter === f.key
+                          ? 'bg-accent text-white'
+                          : 'bg-white/[0.05] hover:bg-white/12 text-slate-300 border border-white/[0.07]'
+                      }`}
+                    >
+                      {f.label} ({f.count})
+                    </button>
+                  ))}
+              </div>
+            )}
+
+            {syncingRelations && relations.length === 0 ? (
+              <div className="rounded-2xl border border-white/10 bg-[#131724]/60 p-10 flex items-center justify-center gap-2.5 text-xs text-slate-300">
+                <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                正在从 Bangumi 拉取该 IP 的跨媒介关联条目（续篇 / 漫画 / 轻小说 / 原声集）...
+              </div>
+            ) : filteredRelations.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-white/10 p-10 text-center text-xs text-slate-400 space-y-2">
+                <div>{relations.length === 0 ? '暂无关联条目。' : '当前筛选分类下暂无关联条目。'}</div>
+                {relations.length === 0 && item.bangumiId && (
+                  <button
+                    type="button"
+                    onClick={handleSyncRelationsManual}
+                    className="px-3.5 py-1.5 rounded-xl bg-accent/25 hover:bg-accent/35 text-white text-xs cursor-pointer transition"
+                  >
+                    重新从 Bangumi 拉取关联作品
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {relations.map((rel) => {
+                {filteredRelations.map((rel) => {
                   const relMeta = MEDIA_TYPE_META[rel.mediaType];
                   const isCollected = rel.targetMediaId != null;
                   const isImporting = importingRelId === rel.id;
@@ -1926,12 +2030,16 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                       key={rel.id}
                       className="flex gap-3.5 p-3.5 rounded-2xl bg-[#131724]/85 border border-white/[0.06] hover:border-accent/40 transition"
                     >
-                      <div className="w-16 h-22 rounded-xl overflow-hidden bg-slate-800 shrink-0">
-                        {rel.coverUrl && <img src={rel.coverUrl} alt={rel.title} className="w-full h-full object-cover" />}
+                      <div className="w-16 h-22 rounded-xl overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center">
+                        {rel.coverUrl ? (
+                          <img src={rel.coverUrl} alt={rel.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <Link2 className="w-5 h-5 text-slate-600" />
+                        )}
                       </div>
                       <div className="flex-1 min-w-0 flex flex-col justify-between">
                         <div>
-                          <div className="flex items-center gap-1.5 mb-1">
+                          <div className="flex items-center gap-1.5 mb-1 flex-wrap">
                             <span className={`text-[10px] px-1.5 py-0.5 rounded border ${relMeta.badgeClass}`}>
                               {relMeta.label}
                             </span>
@@ -1945,7 +2053,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                             onClick={() => handleImportRelation(rel)}
                             className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
                               isCollected
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30'
                                 : 'bg-accent/20 text-white border border-accent/40 hover:bg-accent/35'
                             }`}
                           >

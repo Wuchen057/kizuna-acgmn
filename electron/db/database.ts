@@ -747,6 +747,29 @@ export class KizunaDatabase {
     return this.getMediaById(mediaId)!;
   }
 
+  replaceMediaRelations(
+    mediaId: number,
+    relations: Array<{ targetBangumiId: number; relationType: string; title: string; mediaType: MediaType; coverUrl: string }>,
+  ): MediaRelation[] {
+    this.execRaw('BEGIN TRANSACTION;');
+    try {
+      this.run('DELETE FROM media_relations WHERE source_media_id = ?', [mediaId]);
+      for (const rel of relations) {
+        this.run(
+          `INSERT INTO media_relations (source_media_id, target_bangumi_id, relation_type, title, media_type, cover_url)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [mediaId, rel.targetBangumiId, rel.relationType, rel.title, rel.mediaType, rel.coverUrl],
+        );
+      }
+      this.execRaw('COMMIT;');
+    } catch (err) {
+      this.execRaw('ROLLBACK;');
+      throw err;
+    }
+    this.persist();
+    return this.getMediaDetail(mediaId)?.relations ?? [];
+  }
+
   updateMedia(input: UpdateMediaInput): MediaItem {
     const existing = this.getMediaById(input.id);
     if (!existing) throw new Error('Media item not found');

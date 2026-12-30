@@ -478,6 +478,7 @@ export interface KizunaAPI {
   searchBangumi: (query: string, mediaType: MediaType) => Promise<BangumiSearchResult[]>;
   importFromBangumi: (bangumiId: number, mediaType: MediaType, initialStatus?: MediaStatus) => Promise<MediaItem>;
   refreshBangumiMetadata: (mediaId: number) => Promise<MediaDetailBundle>;
+  syncBangumiRelations: (mediaId: number) => Promise<MediaRelation[]>;
 
   // IMDb Official Episode Ratings (datasets.imdbws.com)
   searchImdbTitles: (query: string) => Promise<ImdbTitleCandidate[]>;

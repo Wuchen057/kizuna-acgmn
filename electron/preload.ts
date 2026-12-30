@@ -19,6 +19,7 @@ const api: KizunaAPI = {
   importFromBangumi: (bangumiId, mediaType, initialStatus) =>
     ipcRenderer.invoke('bangumi:import', bangumiId, mediaType, initialStatus),
   refreshBangumiMetadata: (mediaId) => ipcRenderer.invoke('bangumi:refresh', mediaId),
+  syncBangumiRelations: (mediaId) => ipcRenderer.invoke('bangumi:sync-relations', mediaId),
 
   // IMDb Official Episode Ratings
   searchImdbTitles: (query) => ipcRenderer.invoke('imdb:search', query),
