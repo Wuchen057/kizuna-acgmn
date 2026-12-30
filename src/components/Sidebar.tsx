@@ -5,6 +5,7 @@ import {
   BookText,
   Compass,
   Film,
+  Gamepad2,
   Music2,
   Plus,
   Settings2,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { MediaType } from '@shared/types';
 
-export type NavTab = 'dashboard' | 'analytics' | MediaType | 'sources';
+export type NavTab = 'dashboard' | 'analytics' | 'guessr' | MediaType | 'sources';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -34,6 +35,7 @@ const NAV_ITEMS: Array<{
   { id: 'music', label: '音乐', sub: 'Music', icon: Music2, mediaType: 'music' },
   { id: 'novel', label: '小说', sub: 'Novel', icon: BookText, mediaType: 'novel' },
   { id: 'analytics', label: '年度看板', sub: 'Report', icon: BarChart3 },
+  { id: 'guessr', label: '角色猜猜', sub: 'Guessr', icon: Gamepad2 },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({

@@ -113,6 +113,15 @@ const api: KizunaAPI = {
     if (!localPath) return null;
     return `kizuna-media://thumb?path=${encodeURIComponent(localPath)}&w=${width}`;
   },
+
+  // Character Guessr (角色猜猜)
+  startGuessrRound: (config) => ipcRenderer.invoke('guessr:start', config),
+  searchGuessrCharacters: (query) => ipcRenderer.invoke('guessr:search-characters', query),
+  searchGuessrWorks: (query) => ipcRenderer.invoke('guessr:search-works', query),
+  getGuessrWorkCharacters: (subjectId) => ipcRenderer.invoke('guessr:work-characters', subjectId),
+  submitGuessrGuess: (roundId, characterId) => ipcRenderer.invoke('guessr:submit', roundId, characterId),
+  getGuessrHint: (roundId, includeImage, count) => ipcRenderer.invoke('guessr:hint', roundId, includeImage, count),
+  revealGuessrRound: (roundId) => ipcRenderer.invoke('guessr:reveal', roundId),
 };
 
 contextBridge.exposeInMainWorld('kizuna', api);

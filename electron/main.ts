@@ -7,6 +7,15 @@ import JSZip from 'jszip';
 import { KizunaDatabase } from './db/database';
 import { fetchBangumiFullSubject, fetchBangumiRelations, searchBangumiSubjects } from './services/bangumi';
 import {
+  getGuessrHint,
+  getGuessrWorkCharacters,
+  revealGuessrRound,
+  searchGuessrCharacters,
+  searchGuessrWorks,
+  startGuessrRound,
+  submitGuessrGuess,
+} from './services/guessr';
+import {
   autoMatchImdbSeries,
   getImdbCacheStatus,
   queryImdbSeriesEpisodeRatings,
@@ -46,6 +55,7 @@ import type {
   CreateManualMediaInput,
   CreateNoteInput,
   DanmakuMode,
+  GuessrConfig,
   LastPlayState,
   MediaStatus,
   MediaType,
@@ -834,6 +844,25 @@ function registerIpcHandlers(): void {
   ipcMain.handle('system:open-external', async (_e, url: string) => {
     if (/^https?:\/\//i.test(url)) await shell.openExternal(url);
   });
+
+  // Character Guessr (角色猜猜 - 单人趣味游戏)
+  ipcMain.handle('guessr:start', (_e, config: GuessrConfig) => {
+    const libraryAnime = db
+      .listMedia({ mediaType: 'anime' })
+      .filter((m) => m.bangumiId != null)
+      .map((m) => ({ bangumiId: m.bangumiId!, title: m.title }));
+    return startGuessrRound(config, libraryAnime);
+  });
+  ipcMain.handle('guessr:search-characters', (_e, query: string) => searchGuessrCharacters(query));
+  ipcMain.handle('guessr:search-works', (_e, query: string) => searchGuessrWorks(query));
+  ipcMain.handle('guessr:work-characters', (_e, subjectId: number) => getGuessrWorkCharacters(subjectId));
+  ipcMain.handle('guessr:submit', (_e, roundId: string, characterId: number) =>
+    submitGuessrGuess(roundId, characterId),
+  );
+  ipcMain.handle('guessr:hint', (_e, roundId: string, includeImage: boolean, count: number) =>
+    getGuessrHint(roundId, includeImage, count),
+  );
+  ipcMain.handle('guessr:reveal', (_e, roundId: string) => revealGuessrRound(roundId));
 }
 
 function createWindow(): void {

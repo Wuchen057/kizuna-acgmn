@@ -44,6 +44,9 @@ const MusicPlayerBar = lazy(() =>
 const AnnualReportView = lazy(() =>
   import('@/components/AnnualReportView').then((m) => ({ default: m.AnnualReportView })),
 );
+const CharacterGuessrView = lazy(() =>
+  import('@/components/CharacterGuessrView').then((m) => ({ default: m.CharacterGuessrView })),
+);
 const SourcesSettingsView = lazy(() =>
   import('@/components/SourcesSettingsView').then((m) => ({ default: m.SourcesSettingsView })),
 );
@@ -385,7 +388,9 @@ export const App: React.FC = () => {
                   ? 'Kizuna · 私人 ACGMN 二次元基地'
                   : activeTab === 'analytics'
                     ? '年度追番与鉴赏数据看板'
-                    : activeTab === 'sources'
+                    : activeTab === 'guessr'
+                      ? '角色猜猜 · 二刺猿动画角色推理挑战'
+                      : activeTab === 'sources'
                       ? '个性化外观、性能架构、MPV 与内容源设置'
                       : `${activeTab.toUpperCase()} 海报墙`}
             </span>
@@ -437,6 +442,8 @@ export const App: React.FC = () => {
                 />
               ) : activeTab === 'analytics' ? (
                 <AnnualReportView onSelectMedia={(id) => setSelectedMediaId(id)} />
+              ) : activeTab === 'guessr' ? (
+                <CharacterGuessrView />
               ) : activeTab === 'sources' ? (
                 <SourcesSettingsView
                   preferences={preferences}

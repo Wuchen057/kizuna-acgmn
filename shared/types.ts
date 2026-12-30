@@ -453,6 +453,111 @@ export interface ImdbCacheStatus {
   totalSizeMb: number;
 }
 
+// ---------- Character Guessr (角色猜猜) ----------
+export type GuessrPresetId = 'beginner' | 'veteran' | 'classic' | 'strict' | 'my_library' | 'custom';
+
+export interface GuessrConfig {
+  preset: GuessrPresetId;
+  poolSource: 'bangumi' | 'my_library';
+  yearStart: number;
+  yearEnd: number;
+  topN: number;
+  onlyProtagonists: boolean;
+  maxGuesses: number;
+  allowWorkSearch: boolean;
+  textHintThresholds: number[];
+  imageHintThreshold: number | null;
+  turnTimeLimitSec: number;
+}
+
+export interface GuessrCharacterSearchHit {
+  id: number;
+  name: string;
+  nameCn: string;
+  avatar: string;
+  gender: string;
+  collects: number;
+}
+
+export interface GuessrWorkSearchHit {
+  id: number;
+  name: string;
+  nameCn: string;
+  cover: string;
+  date: string;
+  score: number | null;
+}
+
+export interface GuessrWorkCharacter {
+  id: number;
+  name: string;
+  nameCn: string;
+  avatar: string;
+  relation: string;
+}
+
+export interface GuessrCharacterProfile {
+  id: number;
+  name: string;
+  nameCn: string;
+  avatar: string;
+  gender: 'female' | 'male' | 'unknown';
+  genderLabel: string;
+  collects: number;
+  animeCount: number;
+  maxScore: number | null;
+  earliestYear: number | null;
+  latestYear: number | null;
+  cvs: string[];
+  tags: string[];
+  animeWorks: Array<{
+    id: number;
+    name: string;
+    date: string;
+    score: number | null;
+    role: string;
+  }>;
+  summary: string;
+}
+
+export type GuessrCellMatch = 'correct' | 'partial' | 'wrong';
+
+export interface GuessrNumericFeedback {
+  value: number | null;
+  match: GuessrCellMatch;
+  direction: 'up' | 'down' | 'exact' | 'none';
+}
+
+export interface GuessrGuessFeedback {
+  character: GuessrCharacterProfile;
+  isTarget: boolean;
+  genderMatch: GuessrCellMatch;
+  popularity: GuessrNumericFeedback;
+  animeCount: GuessrNumericFeedback;
+  maxScore: GuessrNumericFeedback;
+  earliestYear: GuessrNumericFeedback;
+  latestYear: GuessrNumericFeedback;
+  tags: Array<{ text: string; kind: 'cv' | 'tag'; matched: boolean }>;
+  sharedWorks: string[];
+}
+
+export interface GuessrRoundStartResult {
+  roundId: string;
+  poolInfo: string;
+  maxGuesses: number;
+  fallbackNotice?: string;
+}
+
+export interface GuessrHintResult {
+  textHints: string[];
+  imageDataUrl: string | null;
+}
+
+export interface GuessrRoundReveal {
+  target: GuessrCharacterProfile;
+  sourceWorkTitle: string;
+}
+
 export interface CreateNoteInput {
   mediaId: number;
   episodeNumber?: number | null;
@@ -585,6 +690,15 @@ export interface KizunaAPI {
   openExternalUrl: (url: string) => Promise<void>;
   toMediaUrl: (localPath: string | null) => string | null;
   toThumbUrl: (localPath: string | null, width?: number) => string | null;
+
+  // Character Guessr (角色猜猜 - 单人趣味游戏)
+  startGuessrRound: (config: GuessrConfig) => Promise<GuessrRoundStartResult>;
+  searchGuessrCharacters: (query: string) => Promise<GuessrCharacterSearchHit[]>;
+  searchGuessrWorks: (query: string) => Promise<GuessrWorkSearchHit[]>;
+  getGuessrWorkCharacters: (subjectId: number) => Promise<GuessrWorkCharacter[]>;
+  submitGuessrGuess: (roundId: string, characterId: number) => Promise<GuessrGuessFeedback>;
+  getGuessrHint: (roundId: string, includeImage: boolean, count: number) => Promise<GuessrHintResult>;
+  revealGuessrRound: (roundId: string) => Promise<GuessrRoundReveal>;
 }
 
 declare global {
