@@ -988,9 +988,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   <div key={`${res.sourceId}_${res.vodId}_${idx}`} className="p-3 rounded-xl bg-white/[0.04] border border-white/10 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-xs font-semibold text-white truncate">{res.title}</div>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 shrink-0">
-                        {res.sourceName.split(' ')[0]}
-                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {res.resolutionLabel && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                              (res.resolutionHeight ?? 0) >= 1000
+                                ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
+                                : (res.resolutionHeight ?? 0) >= 700 || (res.resolutionHeight ?? 0) === 0
+                                  ? 'bg-emerald-500/20 text-emerald-200'
+                                  : 'bg-amber-500/20 text-amber-200'
+                            }`}
+                          >
+                            {res.resolutionLabel}
+                          </span>
+                        )}
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200">
+                          {res.sourceName.split(' ')[0]}
+                        </span>
+                      </div>
                     </div>
                     <div className="text-[11px] text-slate-400">
                       {res.remarks || `${line.episodes.length} 集`} · 线路：{line.lineName}

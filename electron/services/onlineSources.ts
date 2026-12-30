@@ -151,14 +151,53 @@ function parseMacCmsLines(playFromRaw: string, playUrlRaw: string): OnlineAnimeL
   return lines;
 }
 
-async function probeM3u8Playable(url: string): Promise<boolean> {
+interface M3u8ProbeInfo {
+  playable: boolean;
+  height: number;
+  bitrateKbps: number;
+  label: string;
+}
+
+async function probeM3u8Quality(url: string): Promise<M3u8ProbeInfo> {
   try {
-    const res = await fetchWithRetry(url, { headers: { 'User-Agent': BROWSER_UA } }, 3800, 0);
-    if (!res.ok) return false;
+    const res = await fetchWithRetry(url, { headers: { 'User-Agent': BROWSER_UA } }, 4200, 0);
+    if (!res.ok) return { playable: false, height: 0, bitrateKbps: 0, label: '' };
     const text = await res.text();
-    return text.includes('#EXTM3U');
+    if (!text.includes('#EXTM3U')) return { playable: false, height: 0, bitrateKbps: 0, label: '' };
+
+    let maxHeight = 0;
+    let maxBitrate = 0;
+
+    for (const m of text.matchAll(/RESOLUTION=(\d+)x(\d+)/gi)) {
+      const h = Number(m[2]);
+      if (Number.isFinite(h) && h > maxHeight) maxHeight = h;
+    }
+    for (const m of text.matchAll(/BANDWIDTH=(\d+)/gi)) {
+      const bw = Math.round(Number(m[1]) / 1000);
+      if (Number.isFinite(bw) && bw > maxBitrate) maxBitrate = bw;
+    }
+
+    // Heuristic hints for single-level playlists that omit EXT-X-STREAM-INF header
+    if (maxHeight === 0) {
+      if (/1080p/i.test(url)) maxHeight = 1080;
+      else if (/720p/i.test(url)) maxHeight = 720;
+    }
+
+    let label = '单路流';
+    if (maxHeight >= 2000) label = '4K';
+    else if (maxHeight >= 1000) label = '1080P';
+    else if (maxHeight >= 700) label = '720P';
+    else if (maxHeight > 0) label = `${maxHeight}P`;
+
+    if (maxBitrate >= 1000) {
+      label += ` · ${(maxBitrate / 1000).toFixed(1)}M`;
+    } else if (maxBitrate > 0) {
+      label += ` · ${maxBitrate}k`;
+    }
+
+    return { playable: true, height: maxHeight, bitrateKbps: maxBitrate, label };
   } catch {
-    return false;
+    return { playable: false, height: 0, bitrateKbps: 0, label: '' };
   }
 }
 
@@ -235,27 +274,33 @@ export async function searchOnlineAnimeAcrossSources(
   // Rank by matchScore first
   rawCandidates.sort((a, b) => b.matchScore - a.matchScore);
 
-  // Live-verify top 10 candidates' M3U8 streams in parallel so dead 404 sources sink or get filtered!
-  const topSlice = rawCandidates.slice(0, 10);
+  // Live-verify top 14 candidates' M3U8 streams & detect real resolution / bitrate!
+  const topSlice = rawCandidates.slice(0, 14);
   await Promise.all(
     topSlice.map(async (cand) => {
       const firstLine = cand.lines[0];
       const testEp = firstLine?.episodes[0];
       if (testEp && /\.m3u8(\?|$)/i.test(testEp.url)) {
-        const ok = await probeM3u8Playable(testEp.url);
-        firstLine.verified = ok;
-        cand.verifiedPlayable = ok;
+        const info = await probeM3u8Quality(testEp.url);
+        firstLine.verified = info.playable;
+        cand.verifiedPlayable = info.playable;
+        cand.resolutionHeight = info.height;
+        cand.bitrateKbps = info.bitrateKbps;
+        cand.resolutionLabel = info.label;
       }
     }),
   );
 
-  // Put verified live playable streams strictly on top!
+  // Rank strictly: Verified Playable -> True 1080P -> Higher Match Score -> Higher Bitrate
   topSlice.sort((a, b) => {
     if (a.verifiedPlayable !== b.verifiedPlayable) return a.verifiedPlayable ? -1 : 1;
-    return b.matchScore - a.matchScore;
+    const a1080 = (a.resolutionHeight ?? 0) >= 1000 ? 1 : 0;
+    const b1080 = (b.resolutionHeight ?? 0) >= 1000 ? 1 : 0;
+    if (a1080 !== b1080 && Math.abs(a.matchScore - b.matchScore) < 35) return b1080 - a1080;
+    if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+    return (b.bitrateKbps ?? 0) - (a.bitrateKbps ?? 0);
   });
 
-  // Prefer verified results when available, keeping unverified as fallback only if none verified
   const verified = topSlice.filter((c) => c.verifiedPlayable);
   return verified.length > 0 ? verified : topSlice;
 }

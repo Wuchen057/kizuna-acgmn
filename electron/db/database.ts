@@ -263,21 +263,25 @@ export class KizunaDatabase {
 
   private seedDefaultSources(): void {
     const now = new Date().toISOString();
-    // Auto-disable legacy broken/fanfic sources if present
+    // Auto-disable legacy dead/403/low-res sources if present
     this.run(
       `UPDATE content_sources SET enabled = 0 WHERE base_url IN (
         'https://cj.lziapi.com/api.php/provide/vod/',
         'https://bfzyapi.com/api.php/provide/vod/',
+        'https://cj.ffzyapi.com/api.php/provide/vod/',
+        'https://cj.rycjapi.com/api.php/provide/vod/',
         'https://www.quanben.io',
         'https://www.ciweimao.com'
       )`,
     );
 
     const defaults: Array<[string, MediaType, ContentSource['kind'], string]> = [
-      ['非凡动画源 (M3U8 已验证)', 'anime', 'stream', 'https://cj.ffzyapi.com/api.php/provide/vod/'],
-      ['速播动画源 (M3U8 已验证)', 'anime', 'stream', 'https://subocaiji.com/api.php/provide/vod/'],
-      ['如意动画源 (M3U8 已验证)', 'anime', 'stream', 'https://cj.rycjapi.com/api.php/provide/vod/'],
-      ['豪华动画源 (M3U8 已验证)', 'anime', 'stream', 'https://hhzyapi.com/api.php/provide/vod/'],
+      ['魔都动漫 1080P 源 (番剧高码率)', 'anime', 'stream', 'https://www.mdzyapi.com/api.php/provide/vod/'],
+      ['虎牙 1080P 高清源', 'anime', 'stream', 'https://www.huyaapi.com/api.php/provide/vod/'],
+      ['百度云高清源', 'anime', 'stream', 'https://api.apibdzy.com/api.php/provide/vod/'],
+      ['金鹰高清源', 'anime', 'stream', 'https://jyzyapi.com/provide/vod/'],
+      ['速播备用源', 'anime', 'stream', 'https://subocaiji.com/api.php/provide/vod/'],
+      ['豪华备用源', 'anime', 'stream', 'https://hhzyapi.com/api.php/provide/vod/'],
       ['本地动画文件夹扫描', 'anime', 'local', ''],
       ['MangaDex 官方在线漫画源 (代理直连)', 'comic', 'stream', 'https://api.mangadex.org'],
       ['本地漫画包 (CBZ/ZIP/文件夹)', 'comic', 'local', ''],

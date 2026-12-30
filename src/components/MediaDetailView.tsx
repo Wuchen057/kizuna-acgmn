@@ -1074,6 +1074,19 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-bold text-white">{res.title}</span>
+                      {res.resolutionLabel && (
+                        <span
+                          className={`text-[11px] px-2 py-0.5 rounded-md border font-semibold ${
+                            (res.resolutionHeight ?? 0) >= 1000
+                              ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
+                              : (res.resolutionHeight ?? 0) >= 700 || (res.resolutionHeight ?? 0) === 0
+                                ? 'bg-indigo-500/20 border-indigo-400/35 text-indigo-200'
+                                : 'bg-amber-500/20 border-amber-400/35 text-amber-200'
+                          }`}
+                        >
+                          {res.resolutionLabel}
+                        </span>
+                      )}
                       {res.verifiedPlayable && (
                         <span className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 font-medium">
                           ✓ M3U8 实测可播
@@ -1095,7 +1108,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     <div key={`${line.lineName}_${lIdx}`} className="space-y-2 pt-2 border-t border-white/[0.06]">
                       <div className="flex items-center justify-between">
                         <span className="text-xs text-slate-300">
-                          线路：{line.lineName} ({line.episodes.length} 集 {line.isM3u8 ? '· M3U8 直连高清' : ''})
+                          线路：{line.lineName} ({line.episodes.length} 集 {line.isM3u8 ? '· M3U8 直连' : ''})
                         </span>
                         <button
                           onClick={() => handleBindOnlineLine(line.episodes, `${res.title} (${line.lineName})`)}

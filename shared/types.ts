@@ -198,6 +198,9 @@ export interface OnlineAnimeResult {
   typeName: string;
   matchScore: number;
   verifiedPlayable: boolean;
+  resolutionHeight?: number;
+  bitrateKbps?: number;
+  resolutionLabel?: string;
   lines: OnlineAnimeLine[];
 }
 
