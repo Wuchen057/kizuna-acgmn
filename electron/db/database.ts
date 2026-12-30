@@ -4,6 +4,7 @@ import initSqlJs, { type Database, type SqlValue } from 'sql.js';
 import type {
   AnnualReportData,
   AnnualReportDimension,
+  AnnualTopImdbEpisode,
   CharacterInfo,
   ContentSource,
   CreateManualMediaInput,
@@ -1485,6 +1486,56 @@ export class KizunaDatabase {
       .sort((a, b) => (b.ratingPersonal ?? b.ratingExternal ?? 0) - (a.ratingPersonal ?? a.ratingExternal ?? 0))
       .slice(0, 12);
 
+    // Top 10 Works by Bangumi Rating within this time range & dimension
+    const topBangumiWorks = [...filteredItems]
+      .filter((i) => i.ratingExternal != null && i.ratingExternal > 0)
+      .sort((a, b) => {
+        const diff = (b.ratingExternal ?? 0) - (a.ratingExternal ?? 0);
+        if (Math.abs(diff) > 0.0001) return diff;
+        return (b.ratingPersonal ?? 0) - (a.ratingPersonal ?? 0);
+      })
+      .slice(0, 10);
+
+    // Top 10 Episodes by IMDb Rating within this time range & dimension
+    const filteredMediaMap = new Map<number, MediaItem>();
+    for (const item of filteredItems) filteredMediaMap.set(item.id, item);
+
+    const imdbEpRows = this.queryAll<{
+      id: number;
+      media_id: number;
+      number: number;
+      title: string;
+      title_cn: string;
+      imdb_episode_id: string | null;
+      imdb_rating: number;
+      imdb_votes: number | null;
+    }>(
+      `SELECT id, media_id, number, title, title_cn, imdb_episode_id, imdb_rating, imdb_votes
+       FROM media_episodes
+       WHERE imdb_rating IS NOT NULL AND imdb_rating > 0
+       ORDER BY imdb_rating DESC, COALESCE(imdb_votes, 0) DESC`,
+    );
+
+    const topImdbEpisodes: AnnualTopImdbEpisode[] = [];
+    for (const r of imdbEpRows) {
+      const parent = filteredMediaMap.get(Number(r.media_id));
+      if (!parent) continue;
+      topImdbEpisodes.push({
+        episodeId: Number(r.id),
+        mediaId: parent.id,
+        mediaTitle: parent.title,
+        coverUrl: parent.coverUrl,
+        localCoverPath: parent.localCoverPath,
+        releaseYear: parent.releaseYear,
+        episodeNumber: Number(r.number),
+        episodeTitle: String(r.title_cn || r.title || `第 ${r.number} 话`),
+        imdbEpisodeId: r.imdb_episode_id ? String(r.imdb_episode_id) : null,
+        imdbRating: Number(r.imdb_rating),
+        imdbVotes: Number(r.imdb_votes ?? 0),
+      });
+      if (topImdbEpisodes.length >= 10) break;
+    }
+
     return {
       year,
       dimension,
@@ -1504,6 +1555,8 @@ export class KizunaDatabase {
       topPeople,
       heatmap: Array.from(heatmapCounts.entries()).map(([date, count]) => ({ date, count })),
       topRatedItems,
+      topBangumiWorks,
+      topImdbEpisodes,
     };
   }
 }

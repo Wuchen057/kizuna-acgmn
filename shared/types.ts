@@ -352,6 +352,20 @@ export interface MpvStatusInfo {
 
 export type AnnualReportDimension = 'watched' | 'release';
 
+export interface AnnualTopImdbEpisode {
+  episodeId: number;
+  mediaId: number;
+  mediaTitle: string;
+  coverUrl: string;
+  localCoverPath: string | null;
+  releaseYear: number | null;
+  episodeNumber: number;
+  episodeTitle: string;
+  imdbEpisodeId: string | null;
+  imdbRating: number;
+  imdbVotes: number;
+}
+
 export interface AnnualReportData {
   year: number | 'all';
   dimension: AnnualReportDimension;
@@ -371,6 +385,8 @@ export interface AnnualReportData {
   topPeople: Array<{ name: string; role: string; count: number }>;
   heatmap: Array<{ date: string; count: number }>;
   topRatedItems: MediaItem[];
+  topBangumiWorks: MediaItem[];
+  topImdbEpisodes: AnnualTopImdbEpisode[];
 }
 
 export interface AppSettings {

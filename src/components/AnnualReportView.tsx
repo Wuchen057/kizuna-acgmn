@@ -3,12 +3,14 @@ import {
   Award,
   BarChart3,
   Calendar,
+  ChevronRight,
   Eye,
   Film,
   Flame,
   Sparkles,
   Star,
   StickyNote,
+  Trophy,
   Tv,
   Users,
 } from 'lucide-react';
@@ -252,6 +254,188 @@ export const AnnualReportView: React.FC<AnnualReportViewProps> = ({ onSelectMedi
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* Top 10 Leaderboards: Single-Episode IMDb Top 10 & Works Bangumi Top 10 */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Left: IMDb Episode Top 10 */}
+        <div className="p-6 rounded-3xl bg-[#131724]/82 backdrop-blur-md border border-amber-400/20 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                <Trophy className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-white">单集 IMDb 评分 Top 10（神回榜）</h2>
+                <p className="text-[11px] text-slate-400">当前时间段内评分最高的单集 · 点击直达作品详情</p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-black tracking-tight shrink-0">
+              IMDb
+            </span>
+          </div>
+
+          {report.topImdbEpisodes.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-xs text-slate-400 space-y-1.5">
+              <div>当前时间段尚无已导入 IMDb 评分的单集数据。</div>
+              <div className="text-[11px] text-slate-500">
+                进入任意动画详情页点击「★ 导入 IMDb 单集评分」后，这里会自动生成神回 Top 10 榜单！
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {report.topImdbEpisodes.map((ep, idx) => {
+                const cover = resolveCoverSrc({ coverUrl: ep.coverUrl, localCoverPath: ep.localCoverPath });
+                const rankBadge =
+                  idx === 0
+                    ? 'bg-amber-400 text-slate-950 font-black'
+                    : idx === 1
+                      ? 'bg-slate-200 text-slate-900 font-black'
+                      : idx === 2
+                        ? 'bg-amber-700/80 text-amber-100 font-black'
+                        : 'bg-white/[0.07] text-slate-400 font-bold';
+                const votesText =
+                  ep.imdbVotes >= 10000
+                    ? `${(ep.imdbVotes / 1000).toFixed(0)}k`
+                    : ep.imdbVotes >= 1000
+                      ? `${(ep.imdbVotes / 1000).toFixed(1)}k`
+                      : ep.imdbVotes > 0
+                        ? String(ep.imdbVotes)
+                        : '';
+                return (
+                  <button
+                    key={ep.episodeId}
+                    type="button"
+                    onClick={() => onSelectMedia(ep.mediaId)}
+                    className="w-full p-2.5 rounded-2xl bg-white/[0.035] hover:bg-amber-500/12 border border-white/[0.06] hover:border-amber-400/40 flex items-center gap-3 text-left transition cursor-pointer group"
+                  >
+                    <div
+                      className={`w-6 h-6 rounded-lg text-xs flex items-center justify-center shrink-0 tabular-nums ${rankBadge}`}
+                    >
+                      {idx + 1}
+                    </div>
+                    <div className="w-9 h-12 rounded-lg overflow-hidden bg-slate-800 shrink-0">
+                      {cover && <img src={cover} alt={ep.mediaTitle} className="w-full h-full object-cover" />}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-white group-hover:text-amber-200 truncate transition">
+                        {ep.mediaTitle}
+                        <span className="ml-1.5 text-[11px] font-medium text-amber-300/90">
+                          第 {ep.episodeNumber} 话
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        {ep.episodeTitle}
+                        {ep.releaseYear ? ` · ${ep.releaseYear}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div
+                        className={`px-2 py-1 rounded-lg border text-xs font-bold tabular-nums flex items-center gap-1 ${
+                          ep.imdbRating >= 9.0
+                            ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                            : 'bg-amber-500/18 border-amber-400/40 text-amber-200'
+                        }`}
+                      >
+                        <Star
+                          className={`w-3 h-3 ${
+                            ep.imdbRating >= 9.0
+                              ? 'fill-emerald-300 text-emerald-300'
+                              : 'fill-amber-400 text-amber-400'
+                          }`}
+                        />
+                        <span>{ep.imdbRating.toFixed(1)}</span>
+                        {votesText && <span className="text-[10px] font-normal opacity-75">({votesText})</span>}
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-600 group-hover:text-amber-300 transition" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Bangumi Works Top 10 */}
+        <div className="p-6 rounded-3xl bg-[#131724]/82 backdrop-blur-md border border-sky-400/20 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-300 flex items-center justify-center shrink-0">
+                <Award className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-white">作品 Bangumi 评分 Top 10（佳作榜）</h2>
+                <p className="text-[11px] text-slate-400">当前时间段内 Bangumi 评分最高的作品 · 点击直达详情</p>
+              </div>
+            </div>
+            <span className="px-2 py-0.5 rounded-md bg-sky-500/25 border border-sky-400/35 text-sky-200 text-[10px] font-bold shrink-0">
+              Bangumi
+            </span>
+          </div>
+
+          {report.topBangumiWorks.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-xs text-slate-400">
+              当前时间段暂无含 Bangumi 评分的作品。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {report.topBangumiWorks.map((item, idx) => {
+                const cover = resolveCoverSrc(item);
+                const meta = MEDIA_TYPE_META[item.mediaType];
+                const rankBadge =
+                  idx === 0
+                    ? 'bg-sky-400 text-slate-950 font-black'
+                    : idx === 1
+                      ? 'bg-slate-200 text-slate-900 font-black'
+                      : idx === 2
+                        ? 'bg-indigo-400/80 text-slate-950 font-black'
+                        : 'bg-white/[0.07] text-slate-400 font-bold';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onSelectMedia(item.id)}
+                    className="w-full p-2.5 rounded-2xl bg-white/[0.035] hover:bg-sky-500/12 border border-white/[0.06] hover:border-sky-400/40 flex items-center gap-3 text-left transition cursor-pointer group"
+                  >
+                    <div
+                      className={`w-6 h-6 rounded-lg text-xs flex items-center justify-center shrink-0 tabular-nums ${rankBadge}`}
+                    >
+                      {idx + 1}
+                    </div>
+                    <div className="w-9 h-12 rounded-lg overflow-hidden bg-slate-800 shrink-0">
+                      {cover && <img src={cover} alt={item.title} className="w-full h-full object-cover" />}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-white group-hover:text-sky-200 truncate transition">
+                        {item.title}
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-1 text-[10px] text-slate-400">
+                        <span className={`px-1.5 py-0.2 rounded border ${meta.badgeClass}`}>{meta.label}</span>
+                        {item.releaseYear && <span>{item.releaseYear} 年</span>}
+                        {item.ratingPersonal != null && (
+                          <span className="text-amber-300/90">· 个人 {item.ratingPersonal} 分</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-bold tabular-nums flex items-center gap-1 ${
+                          (item.ratingExternal ?? 0) >= 8.5
+                            ? 'bg-cyan-500/20 border-cyan-400/45 text-cyan-200'
+                            : 'bg-sky-500/18 border-sky-400/35 text-sky-200'
+                        }`}
+                      >
+                        <Star className="w-3 h-3 fill-sky-300 text-sky-300" />
+                        <span>{item.ratingExternal?.toFixed(1)}</span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-600 group-hover:text-sky-300 transition" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </section>
 
