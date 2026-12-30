@@ -696,7 +696,7 @@ export const CharacterGuessrView: React.FC = () => {
       ) : (
         <>
           {/* Search & Guess Input Card */}
-          <div className="p-5 rounded-3xl bg-[#131724]/82 backdrop-blur-xl border border-white/[0.08] space-y-3.5">
+          <div className="relative z-30 p-5 rounded-3xl bg-[#131724]/82 backdrop-blur-xl border border-white/[0.08] space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               {/* Search Mode Switcher */}
               <div className="flex items-center gap-1.5 bg-black/35 p-1 rounded-xl border border-white/[0.07]">
@@ -949,7 +949,7 @@ export const CharacterGuessrView: React.FC = () => {
 
           {/* Unlocked Hints Panel (Text + Blurred Canvas Portrait) */}
           {hintData && (hintData.textHints.length > 0 || hintData.imageDataUrl) && (
-            <div className="p-4 rounded-2xl bg-amber-500/[0.08] border border-amber-400/30 flex flex-wrap sm:flex-nowrap items-start gap-4">
+            <div className="relative z-10 p-4 rounded-2xl bg-amber-500/[0.08] border border-amber-400/30 flex flex-wrap sm:flex-nowrap items-start gap-4">
               <div className="flex-1 min-w-0 space-y-2">
                 <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
                   <Sparkles className="w-4 h-4 text-amber-300" />
@@ -989,7 +989,7 @@ export const CharacterGuessrView: React.FC = () => {
           </div>
 
           {/* 7-Column Deduction Comparison Table */}
-          <div className="rounded-3xl bg-[#131724]/82 backdrop-blur-xl border border-white/[0.08] overflow-hidden">
+          <div className="relative z-10 rounded-3xl bg-[#131724]/82 backdrop-blur-xl border border-white/[0.08] overflow-hidden">
             {guesses.length === 0 ? (
               <div className="p-14 text-center space-y-2">
                 <div className="text-sm font-medium text-slate-200">神秘角色已就位，开始你的第一次推理吧！</div>
