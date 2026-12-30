@@ -254,10 +254,27 @@ export class KizunaDatabase {
       CREATE INDEX IF NOT EXISTS idx_activity_date ON activity_logs(date_key);
     `);
 
-    // Safe schema migration for existing databases: add last_play_state_json column if missing
+    // Safe schema migrations for existing databases
     const cols = this.queryAll<{ name: string }>('PRAGMA table_info(media_items)');
     if (!cols.some((c) => c.name === 'last_play_state_json')) {
       this.execRaw('ALTER TABLE media_items ADD COLUMN last_play_state_json TEXT');
+    }
+    if (!cols.some((c) => c.name === 'imdb_id')) {
+      this.execRaw('ALTER TABLE media_items ADD COLUMN imdb_id TEXT');
+    }
+    if (!cols.some((c) => c.name === 'imdb_season')) {
+      this.execRaw('ALTER TABLE media_items ADD COLUMN imdb_season INTEGER');
+    }
+
+    const epCols = this.queryAll<{ name: string }>('PRAGMA table_info(media_episodes)');
+    if (!epCols.some((c) => c.name === 'imdb_episode_id')) {
+      this.execRaw('ALTER TABLE media_episodes ADD COLUMN imdb_episode_id TEXT');
+    }
+    if (!epCols.some((c) => c.name === 'imdb_rating')) {
+      this.execRaw('ALTER TABLE media_episodes ADD COLUMN imdb_rating REAL');
+    }
+    if (!epCols.some((c) => c.name === 'imdb_votes')) {
+      this.execRaw('ALTER TABLE media_episodes ADD COLUMN imdb_votes INTEGER');
     }
   }
 
@@ -418,6 +435,8 @@ export class KizunaDatabase {
       staff: safeJsonParse<StaffMember[]>(row.staff_json, []),
       characters: safeJsonParse<CharacterInfo[]>(row.characters_json, []),
       bangumiId: row.bangumi_id != null ? Number(row.bangumi_id) : null,
+      imdbId: row.imdb_id ? String(row.imdb_id) : null,
+      imdbSeason: row.imdb_season != null ? Number(row.imdb_season) : null,
       localFolderPath: row.local_folder_path ? String(row.local_folder_path) : null,
       lastPlayState: safeJsonParse<LastPlayState | null>(row.last_play_state_json, null),
       addedAt: String(row.added_at),
@@ -440,6 +459,9 @@ export class KizunaDatabase {
       lastPositionSec: Number(row.last_position_sec ?? 0),
       localPath: row.local_path ? String(row.local_path) : null,
       streamUrl: row.stream_url ? String(row.stream_url) : null,
+      imdbEpisodeId: row.imdb_episode_id ? String(row.imdb_episode_id) : null,
+      imdbRating: row.imdb_rating != null ? Number(row.imdb_rating) : null,
+      imdbVotes: row.imdb_votes != null ? Number(row.imdb_votes) : null,
     };
   }
 
@@ -913,6 +935,75 @@ export class KizunaDatabase {
     );
     this.persist();
     return this.getEpisodeById(id)!;
+  }
+
+  saveImdbEpisodeRatings(
+    mediaId: number,
+    imdbId: string,
+    season: number,
+    ratings: Array<{ episodeNumber: number; imdbEpisodeId: string; rating: number; votes: number }>,
+  ): { matchedCount: number } {
+    const now = new Date().toISOString();
+    const localEps = this.queryAll<{ id: number; number: number; sort: number }>(
+      'SELECT id, number, sort FROM media_episodes WHERE media_id = ? ORDER BY sort ASC, number ASC',
+      [mediaId],
+    );
+
+    const byEpNum = new Map<number, { imdbEpisodeId: string; rating: number; votes: number }>();
+    for (const r of ratings) {
+      byEpNum.set(r.episodeNumber, r);
+    }
+
+    // First try exact episode number match (e.g. ep 1 -> IMDb ep 1)
+    let matchedCount = 0;
+    const matchedPairs: Array<{ epId: number; imdbEpisodeId: string; rating: number; votes: number }> = [];
+    for (const ep of localEps) {
+      const hit = byEpNum.get(Math.round(ep.number));
+      if (hit) {
+        matchedPairs.push({ epId: ep.id, ...hit });
+      }
+    }
+
+    // Fallback for Season 2+ anime where Bangumi uses continuous episode numbers (e.g. 29..38) while IMDb uses 1..10
+    if (matchedPairs.length === 0 && localEps.length > 0 && ratings.length > 0) {
+      const sortedRatings = [...ratings].sort((a, b) => a.episodeNumber - b.episodeNumber);
+      for (let i = 0; i < Math.min(localEps.length, sortedRatings.length); i++) {
+        matchedPairs.push({
+          epId: localEps[i].id,
+          imdbEpisodeId: sortedRatings[i].imdbEpisodeId,
+          rating: sortedRatings[i].rating,
+          votes: sortedRatings[i].votes,
+        });
+      }
+    }
+
+    this.execRaw('BEGIN TRANSACTION;');
+    try {
+      this.run('UPDATE media_items SET imdb_id = ?, imdb_season = ?, updated_at = ? WHERE id = ?', [
+        imdbId,
+        season,
+        now,
+        mediaId,
+      ]);
+      // Clear stale IMDb ratings on episodes of this media before applying the selected season
+      this.run('UPDATE media_episodes SET imdb_episode_id = NULL, imdb_rating = NULL, imdb_votes = NULL WHERE media_id = ?', [
+        mediaId,
+      ]);
+      for (const pair of matchedPairs) {
+        this.run(
+          'UPDATE media_episodes SET imdb_episode_id = ?, imdb_rating = ?, imdb_votes = ? WHERE id = ?',
+          [pair.imdbEpisodeId, pair.rating, pair.votes, pair.epId],
+        );
+        matchedCount++;
+      }
+      this.execRaw('COMMIT;');
+    } catch (err) {
+      this.execRaw('ROLLBACK;');
+      throw err;
+    }
+
+    this.persist();
+    return { matchedCount };
   }
 
   appendMediaUnits(

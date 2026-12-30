@@ -20,6 +20,16 @@ const api: KizunaAPI = {
     ipcRenderer.invoke('bangumi:import', bangumiId, mediaType, initialStatus),
   refreshBangumiMetadata: (mediaId) => ipcRenderer.invoke('bangumi:refresh', mediaId),
 
+  // IMDb Official Episode Ratings
+  searchImdbTitles: (query) => ipcRenderer.invoke('imdb:search', query),
+  getImdbCacheStatus: () => ipcRenderer.invoke('imdb:cache-status'),
+  importImdbEpisodeRatings: (mediaId, options) => ipcRenderer.invoke('imdb:import-episodes', mediaId, options),
+  onImdbProgress: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: any) => cb(progress);
+    ipcRenderer.on('imdb:progress', listener);
+    return () => ipcRenderer.removeListener('imdb:progress', listener);
+  },
+
   // Episodes & Local File Binding
   updateEpisode: (input) => ipcRenderer.invoke('episode:update', input),
   addEpisode: (mediaId, title, localPath, streamUrl) =>

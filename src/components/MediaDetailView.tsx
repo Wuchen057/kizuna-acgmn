@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -19,12 +19,16 @@ import {
   RefreshCw,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
+  Star,
   StickyNote,
   Trash2,
   Users,
 } from 'lucide-react';
 import type {
+  ImdbSyncProgress,
+  ImdbTitleCandidate,
   MediaDetailBundle,
   MediaEpisode,
   MediaRelation,
@@ -130,6 +134,94 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [noteContent, setNoteContent] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const [importingRelId, setImportingRelId] = useState<number | null>(null);
+
+  // IMDb Official Episode Ratings state
+  const [imdbSyncing, setImdbSyncing] = useState(false);
+  const [imdbProgress, setImdbProgress] = useState<ImdbSyncProgress | null>(null);
+  const [showImdbConfig, setShowImdbConfig] = useState(false);
+  const [imdbSearchQuery, setImdbSearchQuery] = useState(item.originalTitle || item.title);
+  const [imdbSearching, setImdbSearching] = useState(false);
+  const [imdbCandidates, setImdbCandidates] = useState<ImdbTitleCandidate[]>([]);
+  const [imdbCustomId, setImdbCustomId] = useState(item.imdbId || '');
+  const [imdbCustomSeason, setImdbCustomSeason] = useState<number>(item.imdbSeason || 1);
+  const [imdbAvailableSeasons, setImdbAvailableSeasons] = useState<number[]>([]);
+  const [highlightedEpId, setHighlightedEpId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setImdbCustomId(item.imdbId || '');
+    setImdbCustomSeason(item.imdbSeason || 1);
+    setImdbSearchQuery(item.originalTitle || item.title);
+  }, [item.id, item.imdbId, item.imdbSeason, item.originalTitle, item.title]);
+
+  useEffect(() => {
+    const unsub = window.kizuna.onImdbProgress((progress) => {
+      setImdbProgress(progress);
+    });
+    return unsub;
+  }, []);
+
+  const imdbSummary = useMemo(() => {
+    const rated = episodes.filter((e) => typeof e.imdbRating === 'number' && e.imdbRating > 0);
+    if (rated.length === 0) {
+      return { ratedCount: 0, avgRating: null as number | null, peakEp: null as MediaEpisode | null };
+    }
+    const sum = rated.reduce((acc, e) => acc + (e.imdbRating ?? 0), 0);
+    let peak = rated[0];
+    for (const e of rated) {
+      if ((e.imdbRating ?? 0) > (peak.imdbRating ?? 0)) peak = e;
+    }
+    return {
+      ratedCount: rated.length,
+      avgRating: Number((sum / rated.length).toFixed(2)),
+      peakEp: peak,
+    };
+  }, [episodes]);
+
+  const handleImportImdbRatings = async (opts?: {
+    imdbId?: string;
+    season?: number;
+    forceRefreshDataset?: boolean;
+  }) => {
+    setImdbSyncing(true);
+    setImdbProgress({ stage: 'matching', percent: 2, message: '正在准备同步 IMDb 官方单集评分...' });
+    try {
+      const res = await window.kizuna.importImdbEpisodeRatings(item.id, opts);
+      setImdbCustomId(res.imdbId);
+      setImdbCustomSeason(res.season);
+      setImdbAvailableSeasons(res.availableSeasons);
+      await onRefresh();
+      showToast(
+        `已导入 IMDb 单集评分：${res.matchedCount} 集（${res.imdbId} · 第 ${res.season} 季）`,
+      );
+    } catch (err) {
+      showToast(`导入 IMDb 评分失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setImdbSyncing(false);
+      setTimeout(() => setImdbProgress(null), 1500);
+    }
+  };
+
+  const handleSearchImdbCandidates = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!imdbSearchQuery.trim()) return;
+    setImdbSearching(true);
+    try {
+      const list = await window.kizuna.searchImdbTitles(imdbSearchQuery.trim());
+      setImdbCandidates(list);
+      if (list.length === 0) showToast('IMDb 暂未搜到该标题，可尝试英文名或原日文名');
+    } catch (err) {
+      showToast(`搜索 IMDb 失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setImdbSearching(false);
+    }
+  };
+
+  const formatVotes = (votes?: number | null) => {
+    if (!votes || votes <= 0) return '';
+    if (votes >= 10000) return `${(votes / 1000).toFixed(0)}k`;
+    if (votes >= 1000) return `${(votes / 1000).toFixed(1)}k`;
+    return String(votes);
+  };
 
   const showToast = (msg: string) => {
     setStatusMessage(msg);
@@ -769,6 +861,31 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 {item.mediaType === 'anime' && (
                   <>
                     <button
+                      onClick={() => handleImportImdbRatings()}
+                      disabled={imdbSyncing}
+                      title="从 IMDb 官方公开数据集导入每集 10 分制评分与投票数（首次需缓存数据包，之后秒查）"
+                      className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs text-amber-200 font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
+                    >
+                      {imdbSyncing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                      ) : (
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      )}
+                      {imdbSummary.ratedCount > 0 ? '刷新 IMDb 单集评分' : '导入 IMDb 单集评分'}
+                    </button>
+                    <button
+                      onClick={() => setShowImdbConfig((v) => !v)}
+                      title="手动匹配 IMDb ID、切换季数或更新离线评分库"
+                      className={`px-2.5 py-2 rounded-xl border text-xs flex items-center gap-1 cursor-pointer transition ${
+                        showImdbConfig
+                          ? 'bg-amber-500/25 border-amber-400/45 text-amber-100'
+                          : 'bg-white/[0.06] hover:bg-white/12 border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      校准 IMDb
+                    </button>
+                    <button
                       onClick={handleBindAnimeFolder}
                       disabled={busyAction}
                       className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/10 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer"
@@ -884,6 +1001,244 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               </div>
             </div>
 
+            {/* IMDb Live Sync Progress Bar */}
+            {item.mediaType === 'anime' && imdbSyncing && imdbProgress && (
+              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-400/30 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-amber-100 font-medium flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                    {imdbProgress.message}
+                  </span>
+                  <span className="text-amber-300 font-semibold tabular-nums">{imdbProgress.percent}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-black/40 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-400 to-yellow-300 transition-all duration-300"
+                    style={{ width: `${Math.max(4, Math.min(100, imdbProgress.percent))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* IMDb Manual Matcher & Season Switcher Panel */}
+            {item.mediaType === 'anime' && showImdbConfig && (
+              <div className="p-4 rounded-2xl bg-[#131724]/92 border border-amber-400/25 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-amber-200 flex items-center gap-1.5">
+                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                    IMDb 条目校准与季数切换（数据源：IMDb 官方公开数据集）
+                  </div>
+                  <button
+                    type="button"
+                    disabled={imdbSyncing}
+                    onClick={() => handleImportImdbRatings({ imdbId: imdbCustomId || undefined, season: imdbCustomSeason, forceRefreshDataset: true })}
+                    className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/12 text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    重新下载最新 IMDb 数据包
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                  <div className="md:col-span-5">
+                    <label className="block text-[11px] text-slate-400 mb-1">IMDb 条目 ID（如 tt22248376）</label>
+                    <input
+                      value={imdbCustomId}
+                      onChange={(e) => setImdbCustomId(e.target.value)}
+                      placeholder="留空则按日文原名自动匹配"
+                      className="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white font-mono"
+                    />
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-[11px] text-slate-400 mb-1">对应 IMDb 季数</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={imdbCustomSeason}
+                      onChange={(e) => setImdbCustomSeason(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white tabular-nums"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
+                    <button
+                      type="button"
+                      disabled={imdbSyncing}
+                      onClick={() =>
+                        handleImportImdbRatings({
+                          imdbId: imdbCustomId.trim() || undefined,
+                          season: imdbCustomSeason,
+                        })
+                      }
+                      className="w-full px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer transition"
+                    >
+                      按此 ID / 第 {imdbCustomSeason} 季导入
+                    </button>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSearchImdbCandidates} className="flex gap-2 pt-2 border-t border-white/[0.06]">
+                  <input
+                    value={imdbSearchQuery}
+                    onChange={(e) => setImdbSearchQuery(e.target.value)}
+                    placeholder="搜索 IMDb 条目（支持日文原名 / 英文名）..."
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={imdbSearching}
+                    className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-xs text-slate-100 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {imdbSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                    搜 IMDb 候选
+                  </button>
+                </form>
+
+                {imdbCandidates.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto">
+                    {imdbCandidates.map((cand) => (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        onClick={() => {
+                          setImdbCustomId(cand.id);
+                          handleImportImdbRatings({ imdbId: cand.id, season: imdbCustomSeason });
+                        }}
+                        className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-amber-500/15 border border-white/10 hover:border-amber-400/40 text-left transition cursor-pointer flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-white truncate">{cand.title}</div>
+                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                            {cand.id} {cand.year ? `· ${cand.year}` : ''} {cand.kind ? `· ${cand.kind}` : ''}
+                          </div>
+                        </div>
+                        <span className="text-[11px] text-amber-300 shrink-0">导入 →</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* IMDb Episode Ratings Visual Overview & Sparkline Heatmap */}
+            {item.mediaType === 'anime' && imdbSummary.ratedCount > 0 && (
+              <div className="p-4 rounded-2xl bg-[#131724]/85 backdrop-blur border border-amber-400/20 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[11px] font-black tracking-tight">
+                        IMDb
+                      </span>
+                      <span className="text-xs font-semibold text-white">单集评分走势</span>
+                    </div>
+                    <div className="text-xs text-slate-300 flex items-center gap-1">
+                      <span>单集均分</span>
+                      <span className="text-amber-300 font-bold tabular-nums">★ {imdbSummary.avgRating?.toFixed(2)}</span>
+                      <span className="text-slate-500">({imdbSummary.ratedCount} 集)</span>
+                    </div>
+                    {imdbSummary.peakEp && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighlightedEpId(imdbSummary.peakEp!.id);
+                          document.getElementById(`ep-row-${imdbSummary.peakEp!.id}`)?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'center',
+                          });
+                        }}
+                        className="text-xs px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 hover:bg-emerald-500/25 transition cursor-pointer"
+                      >
+                        神回巅峰：第 {imdbSummary.peakEp.number} 话 ★ {imdbSummary.peakEp.imdbRating?.toFixed(1)}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {imdbAvailableSeasons.length > 1 && (
+                      <div className="flex items-center gap-1">
+                        {imdbAvailableSeasons.slice(0, 8).map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            disabled={imdbSyncing}
+                            onClick={() => handleImportImdbRatings({ imdbId: item.imdbId || undefined, season: s })}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition ${
+                              item.imdbSeason === s
+                                ? 'bg-amber-400 text-slate-950 font-bold'
+                                : 'bg-white/[0.06] hover:bg-white/15 text-slate-300'
+                            }`}
+                          >
+                            S{s}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {item.imdbId && (
+                      <button
+                        type="button"
+                        onClick={() => window.kizuna.openExternalUrl(`https://www.imdb.com/title/${item.imdbId}/episodes/?season=${item.imdbSeason || 1}`)}
+                        className="text-[11px] text-amber-300/85 hover:text-amber-200 font-mono flex items-center gap-1 cursor-pointer"
+                      >
+                        {item.imdbId} · S{item.imdbSeason || 1}
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Interactive Episode Rating Bars */}
+                <div className="flex items-end gap-1 h-16 pt-2 overflow-x-auto pb-1">
+                  {episodes.map((ep) => {
+                    const r = ep.imdbRating;
+                    if (typeof r !== 'number' || r <= 0) {
+                      return (
+                        <div
+                          key={ep.id}
+                          title={`第 ${ep.number} 话 · 暂无 IMDb 评分`}
+                          className="flex-1 min-w-[14px] max-w-[32px] flex flex-col items-center justify-end h-full"
+                        >
+                          <div className="w-full h-1.5 rounded-t bg-white/10" />
+                        </div>
+                      );
+                    }
+                    // Map 5.0..10.0 to 18%..100% bar height for clear visual contrast
+                    const heightPct = Math.max(18, Math.min(100, ((r - 5) / 5) * 82 + 18));
+                    const barColor =
+                      r >= 9.0
+                        ? 'bg-gradient-to-t from-emerald-500 to-cyan-300 shadow-[0_0_10px_rgba(52,211,153,0.45)]'
+                        : r >= 8.4
+                          ? 'bg-gradient-to-t from-amber-500 to-yellow-300'
+                          : r >= 7.5
+                            ? 'bg-gradient-to-t from-indigo-500 to-sky-400'
+                            : 'bg-slate-500/80';
+                    return (
+                      <button
+                        key={ep.id}
+                        type="button"
+                        title={`第 ${ep.number} 话「${ep.titleCn || ep.title}」\nIMDb ★ ${r.toFixed(1)} (${ep.imdbVotes?.toLocaleString() ?? 0} 人评分)\n点击定位到该集`}
+                        onClick={() => {
+                          setHighlightedEpId(ep.id);
+                          document.getElementById(`ep-row-${ep.id}`)?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'center',
+                          });
+                        }}
+                        className="group flex-1 min-w-[16px] max-w-[34px] h-full flex flex-col items-center justify-end gap-0.5 cursor-pointer"
+                      >
+                        <span className="text-[9px] text-slate-400 group-hover:text-white font-semibold tabular-nums leading-none">
+                          {r.toFixed(1)}
+                        </span>
+                        <div
+                          className={`w-full rounded-t-md transition-all group-hover:brightness-125 ${barColor}`}
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {addingEp && (
               <form
                 onSubmit={handleAddEpisode}
@@ -929,7 +1284,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   return (
                     <div
                       key={ep.id}
-                      className="p-3.5 rounded-2xl bg-[#131724]/82 backdrop-blur border border-white/[0.06] hover:border-white/15 transition"
+                      id={`ep-row-${ep.id}`}
+                      className={`p-3.5 rounded-2xl bg-[#131724]/82 backdrop-blur border transition ${
+                        highlightedEpId === ep.id
+                          ? 'border-amber-400/70 ring-1 ring-amber-400/35 bg-amber-500/[0.06]'
+                          : 'border-white/[0.06] hover:border-white/15'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -949,8 +1309,44 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                           </div>
 
                           <div className="min-w-0 flex-1">
-                            <div className="text-sm font-medium text-slate-100 truncate">
-                              {ep.titleCn || ep.title || `第 ${ep.number} ${meta.unitLabel}`}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="text-sm font-medium text-slate-100 truncate">
+                                {ep.titleCn || ep.title || `第 ${ep.number} ${meta.unitLabel}`}
+                              </div>
+                              {item.mediaType === 'anime' && typeof ep.imdbRating === 'number' && ep.imdbRating > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (ep.imdbEpisodeId) {
+                                      window.kizuna.openExternalUrl(`https://www.imdb.com/title/${ep.imdbEpisodeId}/`);
+                                    }
+                                  }}
+                                  title={`IMDb 单集评分 ${ep.imdbRating.toFixed(1)} / 10（${(ep.imdbVotes ?? 0).toLocaleString()} 人评分）· 点击查看 IMDb 页面`}
+                                  className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums border cursor-pointer transition hover:brightness-115 ${
+                                    ep.imdbRating >= 9.0
+                                      ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                                      : ep.imdbRating >= 8.0
+                                        ? 'bg-amber-500/18 border-amber-400/40 text-amber-200'
+                                        : 'bg-white/[0.06] border-white/15 text-slate-300'
+                                  }`}
+                                >
+                                  <Star
+                                    className={`w-3 h-3 ${
+                                      ep.imdbRating >= 9.0
+                                        ? 'fill-emerald-300 text-emerald-300'
+                                        : ep.imdbRating >= 8.0
+                                          ? 'fill-amber-400 text-amber-400'
+                                          : 'fill-slate-400 text-slate-400'
+                                    }`}
+                                  />
+                                  <span>{ep.imdbRating.toFixed(1)}</span>
+                                  {ep.imdbVotes ? (
+                                    <span className="text-[10px] font-normal opacity-75">
+                                      ({formatVotes(ep.imdbVotes)})
+                                    </span>
+                                  ) : null}
+                                </button>
+                              )}
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
                               {ep.airDate && <span>{ep.airDate}</span>}

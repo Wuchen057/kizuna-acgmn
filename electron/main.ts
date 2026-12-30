@@ -7,6 +7,12 @@ import JSZip from 'jszip';
 import { KizunaDatabase } from './db/database';
 import { fetchBangumiFullSubject, searchBangumiSubjects } from './services/bangumi';
 import {
+  autoMatchImdbSeries,
+  getImdbCacheStatus,
+  queryImdbSeriesEpisodeRatings,
+  searchImdbTitles,
+} from './services/imdb';
+import {
   fetchBilibiliDanmakuByCid,
   fetchOnlineDanmakuAuto,
   loadDanmakuFromFile,
@@ -73,6 +79,7 @@ let screenshotsDir: string;
 let wallpapersDir: string;
 let novelsCacheDir: string;
 let shadersDir: string;
+let imdbCacheDir: string;
 
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi']);
 
@@ -353,6 +360,84 @@ function registerIpcHandlers(): void {
     db.upsertFromBangumi(full);
     return db.getMediaDetail(mediaId);
   });
+
+  // IMDb Official Episode Ratings (datasets.imdbws.com)
+  ipcMain.handle('imdb:search', (_e, query: string) => searchImdbTitles(query));
+  ipcMain.handle('imdb:cache-status', () => getImdbCacheStatus(imdbCacheDir));
+  ipcMain.handle(
+    'imdb:import-episodes',
+    async (
+      _e,
+      mediaId: number,
+      options?: { imdbId?: string; season?: number; forceRefreshDataset?: boolean },
+    ) => {
+      const media = db.getMediaById(mediaId);
+      if (!media) throw new Error('未找到该作品');
+
+      const emit = (progress: { stage: 'matching' | 'downloading' | 'parsing' | 'saving' | 'done'; message: string; percent: number }) => {
+        mainWindow?.webContents.send('imdb:progress', progress);
+      };
+
+      emit({ stage: 'matching', percent: 3, message: `正在匹配「${media.title}」的 IMDb 条目...` });
+
+      let targetImdbId = options?.imdbId?.trim() || media.imdbId || '';
+      let imdbTitle = media.originalTitle || media.title;
+      let targetSeason = options?.season ?? media.imdbSeason ?? null;
+
+      if (!targetImdbId) {
+        const matched = await autoMatchImdbSeries(media.title, media.originalTitle, media.releaseYear);
+        if (!matched) {
+          throw new Error(`未在 IMDb 找到「${media.title}」对应的剧集，请点击手动输入 IMDb ID（如 tt22248376）`);
+        }
+        targetImdbId = matched.candidate.id;
+        imdbTitle = matched.candidate.title;
+        if (!targetSeason) targetSeason = matched.detectedSeason;
+      } else if (!targetSeason) {
+        targetSeason = 1;
+      }
+
+      const parsed = await queryImdbSeriesEpisodeRatings(
+        targetImdbId,
+        imdbCacheDir,
+        Boolean(options?.forceRefreshDataset),
+        emit,
+      );
+
+      if (parsed.availableSeasons.length === 0) {
+        throw new Error(`IMDb 条目 ${targetImdbId} 暂无单集评分数据（可能为剧场版/电影或尚未收录分集）`);
+      }
+
+      const resolvedSeason = parsed.episodesBySeason.has(targetSeason)
+        ? targetSeason
+        : parsed.availableSeasons[0];
+      const seasonEps = parsed.episodesBySeason.get(resolvedSeason) ?? [];
+
+      emit({
+        stage: 'saving',
+        percent: 98,
+        message: `正在写入第 ${resolvedSeason} 季 ${seasonEps.length} 集 IMDb 评分...`,
+      });
+
+      const { matchedCount } = db.saveImdbEpisodeRatings(mediaId, targetImdbId, resolvedSeason, seasonEps);
+
+      emit({
+        stage: 'done',
+        percent: 100,
+        message: `导入完成：匹配 ${matchedCount} 集 IMDb 评分（${targetImdbId} · S${resolvedSeason}）`,
+      });
+
+      return {
+        imdbId: targetImdbId,
+        imdbTitle,
+        season: resolvedSeason,
+        availableSeasons: parsed.availableSeasons,
+        showRating: parsed.showRating,
+        showVotes: parsed.showVotes,
+        matchedCount,
+        totalImdbEpisodesInSeason: seasonEps.length,
+      };
+    },
+  );
 
   // Episodes & Anime Video Binding
   ipcMain.handle('episode:update', (_e, input: UpdateEpisodeInput) => db.updateEpisode(input));
@@ -782,12 +867,14 @@ app.whenReady().then(async () => {
   wallpapersDir = path.join(dataDir, 'wallpapers');
   novelsCacheDir = path.join(dataDir, 'novels');
   shadersDir = path.join(dataDir, 'shaders');
+  imdbCacheDir = path.join(dataDir, 'imdb-datasets');
 
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.mkdirSync(thumbsDir, { recursive: true });
   fs.mkdirSync(screenshotsDir, { recursive: true });
   fs.mkdirSync(wallpapersDir, { recursive: true });
   fs.mkdirSync(novelsCacheDir, { recursive: true });
+  fs.mkdirSync(imdbCacheDir, { recursive: true });
   ensureAnime4kShaders(shadersDir);
 
   db = new KizunaDatabase(dbPath);

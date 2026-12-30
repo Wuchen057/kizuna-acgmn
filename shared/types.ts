@@ -83,6 +83,8 @@ export interface MediaItem {
   staff: StaffMember[];
   characters: CharacterInfo[];
   bangumiId: number | null;
+  imdbId?: string | null;
+  imdbSeason?: number | null;
   localFolderPath: string | null;
   lastPlayState: LastPlayState | null;
   addedAt: string;
@@ -103,6 +105,9 @@ export interface MediaEpisode {
   lastPositionSec: number;
   localPath: string | null;
   streamUrl: string | null;
+  imdbEpisodeId?: string | null;
+  imdbRating?: number | null;
+  imdbVotes?: number | null;
 }
 
 export interface MediaRelation {
@@ -417,6 +422,37 @@ export interface UpdateEpisodeInput {
   streamUrl?: string | null;
 }
 
+export interface ImdbTitleCandidate {
+  id: string;
+  title: string;
+  year: number | null;
+  kind: string;
+  posterUrl: string;
+}
+
+export interface ImdbSyncProgress {
+  stage: 'matching' | 'downloading' | 'parsing' | 'saving' | 'done';
+  message: string;
+  percent: number;
+}
+
+export interface ImdbImportResult {
+  imdbId: string;
+  imdbTitle: string;
+  season: number;
+  availableSeasons: number[];
+  showRating: number | null;
+  showVotes: number | null;
+  matchedCount: number;
+  totalImdbEpisodesInSeason: number;
+}
+
+export interface ImdbCacheStatus {
+  cached: boolean;
+  updatedAt: string | null;
+  totalSizeMb: number;
+}
+
 export interface CreateNoteInput {
   mediaId: number;
   episodeNumber?: number | null;
@@ -442,6 +478,15 @@ export interface KizunaAPI {
   searchBangumi: (query: string, mediaType: MediaType) => Promise<BangumiSearchResult[]>;
   importFromBangumi: (bangumiId: number, mediaType: MediaType, initialStatus?: MediaStatus) => Promise<MediaItem>;
   refreshBangumiMetadata: (mediaId: number) => Promise<MediaDetailBundle>;
+
+  // IMDb Official Episode Ratings (datasets.imdbws.com)
+  searchImdbTitles: (query: string) => Promise<ImdbTitleCandidate[]>;
+  getImdbCacheStatus: () => Promise<ImdbCacheStatus>;
+  importImdbEpisodeRatings: (
+    mediaId: number,
+    options?: { imdbId?: string; season?: number; forceRefreshDataset?: boolean },
+  ) => Promise<ImdbImportResult>;
+  onImdbProgress: (cb: (progress: ImdbSyncProgress) => void) => () => void;
 
   // Episodes & Local File Binding
   updateEpisode: (input: UpdateEpisodeInput) => Promise<MediaEpisode>;
