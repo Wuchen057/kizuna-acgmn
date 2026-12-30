@@ -1186,36 +1186,34 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   </div>
                 </div>
 
-                {/* Interactive Episode Rating Bars */}
-                <div className="flex items-end gap-1 h-16 pt-2 overflow-x-auto pb-1">
+                {/* Interactive Episode Rating Bars with Episode Number Labels */}
+                <div className="flex items-end gap-1.5 pt-2 overflow-x-auto pb-1.5">
                   {episodes.map((ep) => {
                     const r = ep.imdbRating;
-                    if (typeof r !== 'number' || r <= 0) {
-                      return (
-                        <div
-                          key={ep.id}
-                          title={`第 ${ep.number} 话 · 暂无 IMDb 评分`}
-                          className="flex-1 min-w-[14px] max-w-[32px] flex flex-col items-center justify-end h-full"
-                        >
-                          <div className="w-full h-1.5 rounded-t bg-white/10" />
-                        </div>
-                      );
-                    }
-                    // Map 5.0..10.0 to 18%..100% bar height for clear visual contrast
-                    const heightPct = Math.max(18, Math.min(100, ((r - 5) / 5) * 82 + 18));
-                    const barColor =
-                      r >= 9.0
+                    const isSelected = highlightedEpId === ep.id;
+                    const hasRating = typeof r === 'number' && r > 0;
+                    const heightPct = hasRating
+                      ? Math.max(18, Math.min(100, ((r - 5) / 5) * 82 + 18))
+                      : 8;
+                    const barColor = !hasRating
+                      ? 'bg-white/10'
+                      : r >= 9.0
                         ? 'bg-gradient-to-t from-emerald-500 to-cyan-300 shadow-[0_0_10px_rgba(52,211,153,0.45)]'
                         : r >= 8.4
                           ? 'bg-gradient-to-t from-amber-500 to-yellow-300'
                           : r >= 7.5
                             ? 'bg-gradient-to-t from-indigo-500 to-sky-400'
                             : 'bg-slate-500/80';
+
                     return (
                       <button
                         key={ep.id}
                         type="button"
-                        title={`第 ${ep.number} 话「${ep.titleCn || ep.title}」\nIMDb ★ ${r.toFixed(1)} (${ep.imdbVotes?.toLocaleString() ?? 0} 人评分)\n点击定位到该集`}
+                        title={
+                          hasRating
+                            ? `第 ${ep.number} 集「${ep.titleCn || ep.title}」\nIMDb ★ ${r.toFixed(1)} (${ep.imdbVotes?.toLocaleString() ?? 0} 人评分)\n点击定位到该集`
+                            : `第 ${ep.number} 集「${ep.titleCn || ep.title}」· 暂无 IMDb 评分`
+                        }
                         onClick={() => {
                           setHighlightedEpId(ep.id);
                           document.getElementById(`ep-row-${ep.id}`)?.scrollIntoView({
@@ -1223,15 +1221,36 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                             block: 'center',
                           });
                         }}
-                        className="group flex-1 min-w-[16px] max-w-[34px] h-full flex flex-col items-center justify-end gap-0.5 cursor-pointer"
+                        className="group flex-1 min-w-[28px] max-w-[42px] flex flex-col items-center gap-1 cursor-pointer shrink-0"
                       >
-                        <span className="text-[9px] text-slate-400 group-hover:text-white font-semibold tabular-nums leading-none">
-                          {r.toFixed(1)}
+                        <span
+                          className={`text-[10px] font-semibold tabular-nums leading-none ${
+                            hasRating
+                              ? r >= 9.0
+                                ? 'text-emerald-300 group-hover:text-emerald-100'
+                                : 'text-slate-300 group-hover:text-white'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {hasRating ? r.toFixed(1) : '-'}
                         </span>
-                        <div
-                          className={`w-full rounded-t-md transition-all group-hover:brightness-125 ${barColor}`}
-                          style={{ height: `${heightPct}%` }}
-                        />
+                        <div className="w-full h-14 flex items-end border-b border-white/10 pb-0.5">
+                          <div
+                            className={`w-full rounded-t-md transition-all group-hover:brightness-125 ${barColor} ${
+                              isSelected ? 'ring-1 ring-white/80' : ''
+                            }`}
+                            style={{ height: `${heightPct}%` }}
+                          />
+                        </div>
+                        <span
+                          className={`text-[10px] tabular-nums leading-none whitespace-nowrap transition ${
+                            isSelected
+                              ? 'text-amber-300 font-bold'
+                              : 'text-slate-400 group-hover:text-slate-100'
+                          }`}
+                        >
+                          {ep.number}集
+                        </span>
                       </button>
                     );
                   })}
@@ -1309,44 +1328,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                           </div>
 
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <div className="text-sm font-medium text-slate-100 truncate">
-                                {ep.titleCn || ep.title || `第 ${ep.number} ${meta.unitLabel}`}
-                              </div>
-                              {item.mediaType === 'anime' && typeof ep.imdbRating === 'number' && ep.imdbRating > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (ep.imdbEpisodeId) {
-                                      window.kizuna.openExternalUrl(`https://www.imdb.com/title/${ep.imdbEpisodeId}/`);
-                                    }
-                                  }}
-                                  title={`IMDb 单集评分 ${ep.imdbRating.toFixed(1)} / 10（${(ep.imdbVotes ?? 0).toLocaleString()} 人评分）· 点击查看 IMDb 页面`}
-                                  className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums border cursor-pointer transition hover:brightness-115 ${
-                                    ep.imdbRating >= 9.0
-                                      ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
-                                      : ep.imdbRating >= 8.0
-                                        ? 'bg-amber-500/18 border-amber-400/40 text-amber-200'
-                                        : 'bg-white/[0.06] border-white/15 text-slate-300'
-                                  }`}
-                                >
-                                  <Star
-                                    className={`w-3 h-3 ${
-                                      ep.imdbRating >= 9.0
-                                        ? 'fill-emerald-300 text-emerald-300'
-                                        : ep.imdbRating >= 8.0
-                                          ? 'fill-amber-400 text-amber-400'
-                                          : 'fill-slate-400 text-slate-400'
-                                    }`}
-                                  />
-                                  <span>{ep.imdbRating.toFixed(1)}</span>
-                                  {ep.imdbVotes ? (
-                                    <span className="text-[10px] font-normal opacity-75">
-                                      ({formatVotes(ep.imdbVotes)})
-                                    </span>
-                                  ) : null}
-                                </button>
-                              )}
+                            <div className="text-sm font-medium text-slate-100 truncate">
+                              {ep.titleCn || ep.title || `第 ${ep.number} ${meta.unitLabel}`}
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
                               {ep.airDate && <span>{ep.airDate}</span>}
@@ -1360,6 +1343,42 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {item.mediaType === 'anime' && typeof ep.imdbRating === 'number' && ep.imdbRating > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (ep.imdbEpisodeId) {
+                                  window.kizuna.openExternalUrl(`https://www.imdb.com/title/${ep.imdbEpisodeId}/`);
+                                }
+                              }}
+                              title={`IMDb 单集评分 ${ep.imdbRating.toFixed(1)} / 10（${(ep.imdbVotes ?? 0).toLocaleString()} 人评分）· 点击查看 IMDb 页面`}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums border cursor-pointer transition hover:brightness-115 mr-1 ${
+                                ep.imdbRating >= 9.0
+                                  ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.18)]'
+                                  : ep.imdbRating >= 8.0
+                                    ? 'bg-amber-500/18 border-amber-400/40 text-amber-200'
+                                    : 'bg-white/[0.06] border-white/15 text-slate-300'
+                              }`}
+                            >
+                              <span className="text-[10px] font-black tracking-tight opacity-85">IMDb</span>
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  ep.imdbRating >= 9.0
+                                    ? 'fill-emerald-300 text-emerald-300'
+                                    : ep.imdbRating >= 8.0
+                                      ? 'fill-amber-400 text-amber-400'
+                                      : 'fill-slate-400 text-slate-400'
+                                }`}
+                              />
+                              <span>{ep.imdbRating.toFixed(1)}</span>
+                              {ep.imdbVotes ? (
+                                <span className="text-[10px] font-normal opacity-75">
+                                  ({formatVotes(ep.imdbVotes)})
+                                </span>
+                              ) : null}
+                            </button>
+                          )}
+
                           {item.mediaType === 'anime' && (
                             <>
                               <button
