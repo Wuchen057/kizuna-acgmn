@@ -24,16 +24,19 @@
 
 ## 🌟 核心特性
 
-### 1. 🗂️ 四大文化馆藏与时间轴海报墙
+### 1. 🗂️ 四大文化馆藏、IMDb 单集评分与时间轴海报墙
 - **Bangumi 开放数据库实时刮削**：一键搜索并拉取动画、漫画、音乐、轻小说的高清海报（自动缓存至本地）、Bangumi 评分、简介、标签、Staff 制作人员、角色与 CV 声优表、分集目录。
-- **跨媒介 IP 联动**：自动拉取同一 IP 下的原作漫画、轻小说、OST 专辑与续作关联，支持库内直达或一键收入基地。
+- **IMDb 官方单集评分 & 走势可视化**：在动画详情页支持一键导入 **IMDb 官方公开数据集**（`datasets.imdbws.com`，免 Key、首次缓存后 2 秒离线秒查）的 10 分制单集评分与投票数；顶部展示带集数标注的**单集评分走势柱形图**（高亮 `≥ 9.0` 神回巅峰并支持点击定位），每集条形框内对齐展示独立评分徽标，并支持按日/英文名手动校准 IMDb ID 与一键切季。
+- **跨媒介 IP 联动**：基于 Bangumi 官方关联接口自动拉取同一 IP 下的续篇/前传动画、原作漫画、轻小说与 OP/ED/OST 专辑，支持旧作品静默自动补拉、按「全部 / 已在基地 / 动画 / 漫画 / 轻小说 / 音乐」分类筛选，以及库内直达或一键入库。
 - **自动时间轴海报墙**：支持按放送季度（春/夏/秋/冬）或发售年份自动归档，支持状态筛选、实时搜索，以及按时间轴、个人评分、Bangumi 评分排序。
 - **海报墙快捷管理与多选批处理**：悬停任意作品海报即可一键**编辑**、**删除**或**续播**；支持「**批量多选**」模式（含 `Shift` 连选与全选），可一次性批量修改收藏状态或批量删除；滚动时自动浮现**快速返回顶部按钮**与右侧**可拖动时间轴定位滑块**（实时显示当前年份/季度气泡）。
 
-### 2. 🎬 动画影院（在线聚合搜源 + 本地播放 + 60fps 弹幕）
-- **多源聚合搜片与 M3U8 实时测活**：内置标准 MacCMS v10 JSON 聚合搜片引擎，按标题匹配度与动漫分类智能排序，并自动探测 M3U8 线路可用性；支持在设置中自由启停或扩充更多源。
+### 2. 🎬 动画影院（1080P 聚合搜源 + 免配置自动弹幕 + MPV 硬解）
+- **1080P 聚合搜片与 M3U8 真实画质探测**：内置经实测筛选的动漫高清源池（如魔都动漫 1080P 高码率源、虎牙 1080P 高清源等），搜片时自动解析 M3U8 头部的真实分辨率与码率（如 `1080P · 5.2M`），**将真 1080P 高码率线路自动置顶**并在界面醒目标注清晰度徽标；支持在设置中自由启停或扩充更多 MacCMS 源。
 - **清晰度检测与线路切换**：实时展示画面真实分辨率（如 `1080P` / `720P`），支持 HLS 多码率切换及播放器内随时「在线换源」。
-- **60fps Canvas 实时弹幕引擎**：支持滚动/顶部/底部弹幕、自定义颜色与实时发弹幕（持久化存库）、B站 CID 直连拉取真实 XML 弹幕、本地 `.xml`/`.json` 弹幕导入，以及弹弹play/自定义弹幕 API 自动匹配；支持透明度、字号、显示区域调节。
+- **60fps Canvas 弹幕引擎 + 免配置自动弹幕匹配**：
+  - **开播自动挂弹幕（零配置）**：基于 `bangumi-data` 开源番剧索引自动精准匹配 **B站大陆正片** 与 **B站港澳台番剧**每集 CID，无需 AppId、无需登录即可自动拉取最高 3,600 条真实 XML 弹幕，并支持开关控制。
+  - **时间轴微调与多源兼容**：支持 **`-30s ~ +30s` 弹幕时间轴偏移微调**（完美对齐不同在线片源与 B 站正片的片头差），同时保留 B站 CID 手动拉取、本地 `.xml`/`.json` 导入、弹弹play/自定义弹幕 API 兜底、实时发本地弹幕以及透明度/字号/显示区域调节。
 - **本地视频库 & MPV 高性能内核**：一键绑定本地动画文件夹自动按集数匹配视频；支持内置播放器与**外部 MPV 内核**自由切换（Named Pipe 双向实时进度同步、自动点格子、GPU 硬解、`MKV` 内封 ASS 特效字幕，并内置 **Anime4K 动漫超分着色器**支持）；观影时可一键截取名场面存入鉴赏笔记。
 
 ### 3. 📚 专属沉浸式漫画阅读器
@@ -60,9 +63,15 @@
 - **多维可视化图表**：包含**仅针对动画的 Bangumi 评分分布直方图与平均分**、**≥ 8.0 分高分殿堂**、52 周二次元鉴赏日历热力图、月度趋势柱状图、ACGMN 四板块占比环形图、个人评分分布、二次元属性 DNA 标签排行及最常相遇声优/制作人榜单。
 - **个性化基地**：支持**随作品海报 / 专辑封面动态提取主题色**（也可手动切换 6 套二次元主题色），支持上传自定义高清二次元壁纸并实时调节透明度与毛玻璃模糊度。
 
-### 8. ⚡ 底层性能与工程架构优化
+### 8. 🎮 趣味推理游戏：「角色猜猜」（单人版）
+- **灵感致敬「二刺猿笑传之猜猜呗」**：内置于侧边栏「年度看板」下方，采用 Kizuna 统一的毛玻璃与动态主题色设计，本地持久化记录连胜数与总胜率。
+- **5 套预设 + Kizuna 专属「我的追番库」模式**：内置「入门新番」「冻鳗高手」「老番享受者」「地狱严选」以及 **Kizuna 专属「我的追番库」**（仅从你自己基地收藏的动画中抽题），并支持自定义年份范围、前 N 部热度、仅主角/含配角、猜测次数与每轮倒计时限时。
+- **双搜索模式 & 7 维度推理比对表**：支持「搜角色名」与「搜作品选角色」双模式，每次提交实时比对**角色、性别、Bangumi 收藏热度、作品数/最高分、最晚/最早登场年份、作品标签 & 声优 (CV)、共同出演**，以绿/黄/灰 + `↑`/`↓` 箭头精准提示推理方向。
+- **防剧透线索提示与结算档案**：支持按剩余次数自动解锁或手动提前解锁**脱敏文本线索**与 **Canvas 高斯模糊立绘线索**，猜中或投降后弹出完整角色档案卡。
+
+### 9. ⚡ 底层性能与工程架构优化
 - **原生 C++ `node:sqlite` WAL 增量持久化**：优先启用 Electron 36 内置 Node 22 原生 `node:sqlite`（`PRAGMA journal_mode = WAL`）实现增量写盘（彻底告别全库序列化落盘），并在低版本环境下自动降级为防抖批量落盘的 `sql.js`。
-- **首屏代码分割与精细分包**：基于 `React.lazy` + Vite `manualChunks` 将四大播放器/阅读器、`hls.js`、年度看板与设置页全部按需懒加载，应用主入口 JS 压缩至 ~49 KB（gzip ~15 KB），冷启动速度显著提升。
+- **首屏代码分割与精细分包**：基于 `React.lazy` + Vite `manualChunks` 将四大播放器/阅读器、`hls.js`、年度看板、角色猜猜与设置页全部按需懒加载，应用主入口 JS 体积轻量（gzip ~18 KB），冷启动速度显著提升。
 - **海报墙虚拟滚动 + 原生 C++ 缩略图缓存**：基于 `ResizeObserver` 实现响应式多列时间轴虚拟滚动（仅挂载视口及缓冲行），配合 Electron `nativeImage` 协议 `kizuna-media://thumb` 自动将高清海报按需压缩为 ~25 KB 缩略图缓存，轻松流畅承载上千部馆藏。
 - **MPV + Anime4K 外挂内核**：通过 Windows Named Pipe / Unix Socket 实现与外部 `mpv` 的 JSON IPC 双向进度同步，完美应对 10bit HEVC MKV 与 ASS 特效字幕。
 
@@ -74,12 +83,12 @@ Kizuna 采用 **元数据层 / 内容源层 / 本地存储层** 三层解耦架�
 
 ```mermaid
 flowchart LR
-    UI["React 19 + Tailwind v4\n海报墙 / 影院 / 漫画 / 轻小说 / 音乐 / 年度看板"]
+    UI["React 19 + Tailwind v4\n海报墙 / 影院 / 漫画 / 轻小说 / 音乐 / 年度看板 / 角色猜猜"]
     IPC["Electron Preload ContextBridge\n类型安全 IPC 通信"]
     Main["Electron Main Process"]
-    Meta["元数据刮削层\nBangumi API v0"]
-    Src["内容源与代理层\nMacCMS M3U8 / MangaDex / Bilibili / Novelia\nkizuna-media:// 本地流 & ZIP & 代理协议"]
-    DB["本地持久化层 (Local-First)\nSQLite 单文件 + 本地海报/EPUB/截图缓存"]
+    Meta["元数据与评分层\nBangumi API v0 / IMDb 官方公开数据集"]
+    Src["内容源与弹幕引擎\n1080P M3U8 / MangaDex / B站免配置弹幕 & 音频 / Novelia\nkizuna-media:// 本地流 · 缩略图 · ZIP · 代理协议"]
+    DB["本地持久化层 (Local-First)\nnode:sqlite (WAL) + 本地海报/缩略图/EPUB/IMDb 缓存"]
 
     UI <--> IPC <--> Main
     Main --> Meta
@@ -97,32 +106,36 @@ kizuna-acgmn/
 │   ├── main.ts                  # Electron 主进程、自定义 kizuna-media:// 协议、网络头净化与 IPC
 │   ├── preload.ts               # ContextBridge 预加载脚本
 │   ├── db/
-│   │   └── database.ts          # SQLite 本地数据库（自动迁移、续播状态、双维度年度统计）
+│   │   └── database.ts          # SQLite 本地数据库（node:sqlite WAL 增量落盘、自动迁移、续播、双维度看板）
 │   └── services/
-│       ├── bangumi.ts           # Bangumi API v0 刮削与海报本地缓存
-│       ├── onlineSources.ts     # 在线动画 M3U8、MangaDex、B站音频/扫码、双语歌词、Novelia 轻小说
-│       ├── danmaku.ts           # 弹幕解析引擎（B站 XML / 弹弹play / 本地文件）
+│       ├── bangumi.ts           # Bangumi API v0 刮削、跨媒介关联同步与海报本地缓存
+│       ├── imdb.ts              # IMDb 条目自动匹配与官方公开数据集 (.tsv.gz) 流式单集评分解析
+│       ├── onlineSources.ts     # 1080P M3U8 画质探测、MangaDex、B站音频/扫码、双语歌词、Novelia 轻小说
+│       ├── danmaku.ts           # 免配置自动弹幕匹配引擎（bangumi-data + B站正片/港澳台 XML / 弹弹play）
+│       ├── guessr.ts            # 「角色猜猜」题库抽题、7 维度属性比对与防剧透线索服务
+│       ├── mpvPlayer.ts         # 外部 MPV 启动、Anime4K 着色器释放与 Named Pipe 双向进度同步
 │       └── localMedia.ts        # 本地 CBZ/ZIP 漫画、EPUB/TXT 轻小说及音频扫描解析
 ├── shared/
 │   └── types.ts                 # 前后端共享 TypeScript 类型定义
 ├── src/
-│   ├── App.tsx                  # 应用主框架、动态主题取色、壁纸层与统一续播调度
+│   ├── App.tsx                  # 应用主框架、动态主题取色、壁纸层、代码分割与统一续播调度
 │   ├── lib/
 │   │   ├── constants.ts         # 板块配置、状态标签与辅助工具
 │   │   └── theme.ts             # Canvas 海报主色提取算法与主题预设
 │   └── components/
 │       ├── Sidebar.tsx          # 侧边导航栏
 │       ├── DashboardView.tsx    # 基地总览与快捷续播
-│       ├── PosterWallView.tsx   # 时间轴海报墙（含快捷编辑/删除/续播）
-│       ├── MediaDetailView.tsx  # 作品详情页（剧集/在线源/CV/跨媒介联动/鉴赏笔记）
+│       ├── PosterWallView.tsx   # 虚拟滚动时间轴海报墙（含多选批处理、返回顶部与拖动时间轴滑块）
+│       ├── MediaDetailView.tsx  # 作品详情页（IMDb 单集评分走势/剧集/1080P 在线源/CV/跨媒介联动/笔记）
 │       ├── AddMediaModal.tsx    # Bangumi 实时刮削与手动新建弹窗
 │       ├── EditMediaModal.tsx   # 作品信息快捷编辑弹窗
-│       ├── VideoPlayerModal.tsx # 动画播放器（HLS 多清晰度 + 60fps Canvas 弹幕 + 截图笔记）
+│       ├── VideoPlayerModal.tsx # 动画播放器（HLS 多清晰度 + 免配置自动弹幕 + 时间轴微调 + MPV 硬解 + 截图）
 │       ├── ComicReaderModal.tsx # 漫画阅读器（条漫/日漫双页 RTL/单页）
 │       ├── NovelReaderModal.tsx # 轻小说阅读器（EPUB 插画画廊 + 护眼排版 + TTS）
 │       ├── MusicPlayerBar.tsx   # 全局常驻音乐栏与全屏黑胶频谱歌词页
 │       ├── AnnualReportView.tsx # 双维度年度看板（观看盘点 / 发布盘点）
-│       └── SourcesSettingsView.tsx # 个性化壁纸、动态主题、B站扫码登录、弹幕与内容源管理
+│       ├── CharacterGuessrView.tsx # 「角色猜猜」单人推理小游戏模块
+│       └── SourcesSettingsView.tsx # 个性化壁纸、动态主题、MPV/性能架构、B站扫码、弹幕与内容源管理
 └── scripts/
     ├── build-electron.mjs       # esbuild 打包主进程与预加载脚本
     └── dev.mjs                  # 一键并行启动 Vite 与 Electron 开发环境
@@ -169,10 +182,13 @@ npm start
 所有收藏档案、个人评分、鉴赏笔记、观影截图、本地弹幕、缓存封面、缓存轻小说 EPUB 及个人偏好设置均保存在你的本地设备中，不会上传至任何第三方服务器：
 
 - **Windows**：`%APPDATA%\kizuna-acgmn\kizuna-data\`
-  - `kizuna.sqlite` — 核心单文件数据库（可直接复制备份）
-  - `cache/covers/` — 刮削缓存的海报封面
+  - `kizuna.sqlite` — 核心单文件数据库（WAL 增量模式，可直接复制备份）
+  - `cache/covers/` & `cache/thumbs/` — 刮削缓存的原图封面与低占用缩略图
+  - `cache/bangumi-data.json` — 免配置弹幕匹配索引缓存
+  - `imdb-datasets/` — IMDb 官方公开单集评分数据包缓存（`title.ratings.tsv.gz` + `title.episode.tsv.gz`）
   - `screenshots/` — 观影一键截图笔记图片
   - `novels/` — 离线缓存的轻小说 EPUB 分卷
+  - `shaders/` — MPV Anime4K 着色器目录
   - `wallpapers/` — 自定义本地壁纸
 
 也可在客户端左下角「**个性化 / 内容源与设置**」中一键打开本地数据目录。
