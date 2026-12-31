@@ -291,6 +291,35 @@ export interface BiliQrPollResult {
   userAvatar?: string;
 }
 
+export interface BiliCommentItem {
+  rpid: string;
+  root: string;
+  parent: string;
+  uname: string;
+  avatar: string;
+  level: number;
+  isVip: boolean;
+  isPinned: boolean;
+  message: string;
+  ctime: number;
+  likeCount: number;
+  liked: boolean;
+  subReplyCount: number;
+  location: string;
+  previewReplies: BiliCommentItem[];
+}
+
+export interface BiliCommentsPage {
+  bvid: string;
+  aid: number;
+  totalCount: number;
+  page: number;
+  hasMore: boolean;
+  canPost: boolean;
+  loginHint?: string;
+  items: BiliCommentItem[];
+}
+
 // ---------- Dedicated ACG Music Player ----------
 export interface MusicTrack {
   id: string;
@@ -384,6 +413,7 @@ export interface UserPreferences {
   dandanAppSecret: string;
   customDanmakuApi: string;
   biliSessdata: string;
+  biliJct: string;
   biliUserName: string;
   biliUserAvatar: string;
   mpvPath: string;
@@ -713,6 +743,21 @@ export interface KizunaAPI {
   generateBiliLoginQr: () => Promise<BiliQrGenerateResult>;
   pollBiliLoginQr: (qrcodeKey: string) => Promise<BiliQrPollResult>;
   logoutBiliAccount: () => Promise<UserPreferences>;
+
+  // Bilibili Video Comments (View / Sub-Replies / Post Reply / Like)
+  getBiliVideoComments: (bvid: string, sort?: 'hot' | 'time', page?: number) => Promise<BiliCommentsPage>;
+  getBiliSubComments: (
+    bvid: string,
+    rootRpid: string,
+    page?: number,
+  ) => Promise<{ items: BiliCommentItem[]; totalCount: number; page: number; hasMore: boolean }>;
+  postBiliComment: (input: {
+    bvid: string;
+    message: string;
+    rootRpid?: string;
+    parentRpid?: string;
+  }) => Promise<{ item: BiliCommentItem; message: string }>;
+  toggleBiliCommentLike: (bvid: string, rpid: string, like: boolean) => Promise<{ ok: boolean; liked: boolean }>;
 
   // Dedicated ACG Music Player (Local + Full-length Bilibili Audio + Bilingual Lyrics)
   bindMusicLocalSource: (mediaId: number, mode: 'folder' | 'files') => Promise<{ addedCount: number } | null>;

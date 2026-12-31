@@ -42,6 +42,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   dandanAppSecret: '',
   customDanmakuApi: '',
   biliSessdata: '',
+  biliJct: '',
   biliUserName: '',
   biliUserAvatar: '',
   mpvPath: '',

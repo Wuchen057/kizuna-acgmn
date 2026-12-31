@@ -70,6 +70,12 @@ const api: KizunaAPI = {
   pollBiliLoginQr: (qrcodeKey) => ipcRenderer.invoke('bili:qr-poll', qrcodeKey),
   logoutBiliAccount: () => ipcRenderer.invoke('bili:logout'),
 
+  // Bilibili Video Comments
+  getBiliVideoComments: (bvid, sort, page) => ipcRenderer.invoke('bili:comments', bvid, sort, page),
+  getBiliSubComments: (bvid, rootRpid, page) => ipcRenderer.invoke('bili:sub-comments', bvid, rootRpid, page),
+  postBiliComment: (input) => ipcRenderer.invoke('bili:post-comment', input),
+  toggleBiliCommentLike: (bvid, rpid, like) => ipcRenderer.invoke('bili:like-comment', bvid, rpid, like),
+
   // Music Player
   bindMusicLocalSource: (mediaId, mode) => ipcRenderer.invoke('music:bind-local', mediaId, mode),
   readLocalLyrics: (audioPath) => ipcRenderer.invoke('music:read-local-lrc', audioPath),

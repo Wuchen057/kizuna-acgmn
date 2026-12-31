@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  BiliCommentItem,
+  BiliCommentsPage,
   BiliQrGenerateResult,
   BiliQrPollResult,
   ContentSource,
@@ -414,7 +416,7 @@ export async function getMangaDexChapterPages(chapterId: string, preferDataSaver
 let cachedBiliCookie = '';
 let cachedBiliCookieAt = 0;
 
-async function getBiliHeaders(sessdata = ''): Promise<Record<string, string>> {
+async function getBiliHeaders(sessdata = '', biliJct = ''): Promise<Record<string, string>> {
   if (!cachedBiliCookie || Date.now() - cachedBiliCookieAt > 20 * 60 * 1000) {
     try {
       const res = await fetchWithRetry(
@@ -439,6 +441,9 @@ async function getBiliHeaders(sessdata = ''): Promise<Record<string, string>> {
   const cookieParts = [cachedBiliCookie];
   if (sessdata.trim()) {
     cookieParts.push(`SESSDATA=${sessdata.trim()}`);
+  }
+  if (biliJct.trim()) {
+    cookieParts.push(`bili_jct=${biliJct.trim()}`);
   }
   const fullCookie = cookieParts.filter(Boolean).join('; ');
   return {
@@ -468,7 +473,7 @@ export async function generateBiliLoginQr(): Promise<BiliQrGenerateResult> {
 
 export async function pollBiliLoginQr(
   qrcodeKey: string,
-): Promise<BiliQrPollResult & { sessdata?: string }> {
+): Promise<BiliQrPollResult & { sessdata?: string; biliJct?: string }> {
   const res = await fetchWithRetry(
     `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(qrcodeKey)}`,
     { headers: { 'User-Agent': BROWSER_UA } },
@@ -484,19 +489,29 @@ export async function pollBiliLoginQr(
   if (code === 86038) return { status: 'expired', message: '二维码已过期，请重新生成' };
 
   if (code === 0) {
-    // Extract SESSDATA from Set-Cookie or redirect URL
+    // Extract SESSDATA & bili_jct (CSRF token for posting comments/likes) from Set-Cookie or redirect URL
     const setCookies: string[] = (res.headers as any).getSetCookie?.() ?? [];
     let sessdata = '';
+    let biliJct = '';
     for (const c of setCookies) {
-      const m = c.match(/SESSDATA=([^;]+)/);
-      if (m?.[1]) {
-        sessdata = m[1];
-        break;
+      if (!sessdata) {
+        const m = c.match(/SESSDATA=([^;]+)/);
+        if (m?.[1]) sessdata = m[1];
+      }
+      if (!biliJct) {
+        const m = c.match(/bili_jct=([^;]+)/);
+        if (m?.[1]) biliJct = m[1];
       }
     }
-    if (!sessdata && typeof json.data?.url === 'string') {
-      const m = json.data.url.match(/SESSDATA=([^&]+)/);
-      if (m?.[1]) sessdata = decodeURIComponent(m[1]);
+    if (typeof json.data?.url === 'string') {
+      if (!sessdata) {
+        const m = json.data.url.match(/SESSDATA=([^&]+)/);
+        if (m?.[1]) sessdata = decodeURIComponent(m[1]);
+      }
+      if (!biliJct) {
+        const m = json.data.url.match(/bili_jct=([^&]+)/);
+        if (m?.[1]) biliJct = decodeURIComponent(m[1]);
+      }
     }
     if (!sessdata) {
       return { status: 'error', message: '登录成功但未提取到 SESSDATA 凭证' };
@@ -508,7 +523,7 @@ export async function pollBiliLoginQr(
     try {
       const navRes = await fetchWithRetry(
         'https://api.bilibili.com/x/web-interface/nav',
-        { headers: await getBiliHeaders(sessdata) },
+        { headers: await getBiliHeaders(sessdata, biliJct) },
         6000,
         0,
       );
@@ -523,14 +538,339 @@ export async function pollBiliLoginQr(
 
     return {
       status: 'success',
-      message: `欢迎回来，${userName}！已解锁高音质音频流`,
+      message: `欢迎回来，${userName}！已解锁高音质音频流与评论区互动`,
       sessdata,
+      biliJct,
       userName,
       userAvatar,
     };
   }
 
   return { status: 'error', message: String(json?.data?.message || '未知状态') };
+}
+
+// =========================================================================
+// 3.1 BILIBILI VIDEO COMMENTS ENGINE (View / Sub-Replies / Reply / Like)
+// =========================================================================
+
+const BV_XOR = 23442827791579n;
+const BV_MASK = 2251799813685247n;
+const BV_ALPHABET = 'FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf';
+
+export function bvidToAid(rawBvid: string): number {
+  const bvid = String(rawBvid || '').trim();
+  if (/^av\d+$/i.test(bvid)) return Number(bvid.slice(2));
+  if (/^\d+$/.test(bvid)) return Number(bvid);
+  const chars = bvid.split('');
+  if (chars.length !== 12 || chars[0] !== 'B' || chars[1] !== 'V') {
+    throw new Error(`无效的 B站视频 BV 号：${rawBvid}`);
+  }
+  [chars[3], chars[9]] = [chars[9], chars[3]];
+  [chars[4], chars[7]] = [chars[7], chars[4]];
+  let tmp = 0n;
+  for (let i = 3; i < chars.length; i++) {
+    const idx = BV_ALPHABET.indexOf(chars[i]);
+    if (idx < 0) throw new Error(`无效的 BV 号字符：${chars[i]}`);
+    tmp = tmp * 58n + BigInt(idx);
+  }
+  return Number((tmp & BV_MASK) ^ BV_XOR);
+}
+
+function mapBiliComment(raw: any, isPinned = false): BiliCommentItem {
+  const rawAvatar = String(raw?.member?.avatar || '');
+  const normalizedAvatar = rawAvatar
+    ? buildProxyUrl(rawAvatar.startsWith('//') ? `https:${rawAvatar}` : rawAvatar, 'https://www.bilibili.com/', BROWSER_UA)
+    : '';
+  const previewRaw: any[] = Array.isArray(raw?.replies) ? raw.replies : [];
+  const locationRaw = String(raw?.reply_control?.location || '').replace(/^IP属地：/, '').trim();
+
+  return {
+    rpid: String(raw?.rpid_str || raw?.rpid || ''),
+    root: String(raw?.root_str || raw?.root || '0'),
+    parent: String(raw?.parent_str || raw?.parent || '0'),
+    uname: String(raw?.member?.uname || 'B站用户'),
+    avatar: normalizedAvatar,
+    level: Number(raw?.member?.level_info?.current_level ?? 0),
+    isVip: Number(raw?.member?.vip?.vipStatus ?? 0) === 1,
+    isPinned,
+    message: String(raw?.content?.message || ''),
+    ctime: Number(raw?.ctime ?? 0),
+    likeCount: Number(raw?.like ?? 0),
+    liked: Number(raw?.action ?? 0) === 1,
+    subReplyCount: Number(raw?.rcount ?? raw?.count ?? 0),
+    location: locationRaw,
+    previewReplies: previewRaw.slice(0, 3).map((sub) => mapBiliComment(sub, false)),
+  };
+}
+
+function getBiliPostLoginHint(sessdata: string, biliJct: string): { canPost: boolean; loginHint?: string } {
+  const hasSess = Boolean(sessdata.trim());
+  const hasJct = Boolean(biliJct.trim());
+  if (hasSess && hasJct) return { canPost: true };
+  if (!hasSess) {
+    return {
+      canPost: false,
+      loginHint: '当前未登录 B站账号，可自由浏览评论；前往「内容源与设置」扫码登录后即可发表评论、回复与点赞。',
+    };
+  }
+  return {
+    canPost: false,
+    loginHint: '检测到您此前已登录 B站，但缺少新版发评凭证 (bili_jct)；请到「内容源与设置」先点「退出登录」再重新扫码一次，即可解锁发表评论与点赞。',
+  };
+}
+
+export async function getBiliVideoComments(
+  bvid: string,
+  sort: 'hot' | 'time' = 'hot',
+  page = 1,
+  sessdata = '',
+  biliJct = '',
+): Promise<BiliCommentsPage> {
+  const aid = bvidToAid(bvid);
+  const safePage = Math.max(1, Math.floor(page));
+  const sortCode = sort === 'time' ? 0 : 2;
+  const headers = await getBiliHeaders(sessdata, biliJct);
+
+  const isGuestTimeMode = !sessdata.trim() && sort === 'time';
+  const apiUrl = isGuestTimeMode
+    ? `https://api.bilibili.com/x/v2/reply/main?type=1&oid=${aid}&mode=2&next=0&ps=20`
+    : `https://api.bilibili.com/x/v2/reply?type=1&oid=${aid}&pn=${safePage}&ps=20&sort=${sortCode}`;
+
+  const res = await fetchWithRetry(
+    apiUrl,
+    {
+      headers: {
+        ...headers,
+        Referer: `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`,
+      },
+    },
+    9000,
+    1,
+  );
+  if (!res.ok) throw new Error(`拉取 B站评论失败 (HTTP ${res.status})`);
+  const json: any = await res.json();
+  if (json.code !== 0) {
+    if (json.code === 12002) {
+      return {
+        bvid,
+        aid,
+        totalCount: 0,
+        page: safePage,
+        hasMore: false,
+        canPost: false,
+        loginHint: '该视频评论区已被 UP 主关闭',
+        items: [],
+      };
+    }
+    throw new Error(json.message || `B站评论接口返回异常 (${json.code})`);
+  }
+
+  const data = json.data || {};
+  const seen = new Set<string>();
+  const items: BiliCommentItem[] = [];
+
+  if (safePage === 1) {
+    const pinnedCandidates: any[] = [];
+    if (data.upper?.top) pinnedCandidates.push(data.upper.top);
+    if (Array.isArray(data.top_replies)) pinnedCandidates.push(...data.top_replies);
+    for (const p of pinnedCandidates) {
+      const mapped = mapBiliComment(p, true);
+      if (mapped.rpid && !seen.has(mapped.rpid)) {
+        seen.add(mapped.rpid);
+        items.push(mapped);
+      }
+    }
+  }
+
+  const rawReplies: any[] = Array.isArray(data.replies) ? data.replies : [];
+  for (const r of rawReplies) {
+    const mapped = mapBiliComment(r, false);
+    if (mapped.rpid && !seen.has(mapped.rpid)) {
+      seen.add(mapped.rpid);
+      items.push(mapped);
+    }
+  }
+
+  const rootCount = Number(data.page?.count ?? data.cursor?.all_count ?? items.length);
+  const allCount = Number(data.page?.acount ?? data.cursor?.all_count ?? rootCount);
+  const hasMore = !isGuestTimeMode && rawReplies.length >= 20 && safePage * 20 < rootCount;
+  const { canPost, loginHint } = getBiliPostLoginHint(sessdata, biliJct);
+
+  return {
+    bvid,
+    aid,
+    totalCount: allCount,
+    page: safePage,
+    hasMore,
+    canPost,
+    loginHint,
+    items,
+  };
+}
+
+export async function getBiliSubComments(
+  bvid: string,
+  rootRpid: string,
+  page = 1,
+  sessdata = '',
+  biliJct = '',
+): Promise<{ items: BiliCommentItem[]; totalCount: number; page: number; hasMore: boolean }> {
+  const aid = bvidToAid(bvid);
+  const safePage = Math.max(1, Math.floor(page));
+  const headers = await getBiliHeaders(sessdata, biliJct);
+
+  const res = await fetchWithRetry(
+    `https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${aid}&root=${encodeURIComponent(rootRpid)}&pn=${safePage}&ps=10`,
+    {
+      headers: {
+        ...headers,
+        Referer: `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`,
+      },
+    },
+    9000,
+    1,
+  );
+  if (!res.ok) throw new Error(`拉取楼中楼回复失败 (HTTP ${res.status})`);
+  const json: any = await res.json();
+  if (json.code !== 0) {
+    throw new Error(json.message || `拉取回复失败 (${json.code})`);
+  }
+
+  const data = json.data || {};
+  const rawReplies: any[] = Array.isArray(data.replies) ? data.replies : [];
+  const totalCount = Number(data.page?.count ?? rawReplies.length);
+  return {
+    items: rawReplies.map((r) => mapBiliComment(r, false)),
+    totalCount,
+    page: safePage,
+    hasMore: safePage * 10 < totalCount && rawReplies.length > 0,
+  };
+}
+
+export async function postBiliComment(
+  input: { bvid: string; message: string; rootRpid?: string; parentRpid?: string },
+  sessdata = '',
+  biliJct = '',
+): Promise<{ item: BiliCommentItem; message: string }> {
+  const trimmed = String(input.message || '').trim();
+  if (!trimmed) throw new Error('评论内容不能为空');
+  if (trimmed.length > 1000) throw new Error('评论内容不能超过 1000 字');
+  if (!sessdata.trim() || !biliJct.trim()) {
+    throw new Error('请先在「内容源与设置」中重新扫码登录 B站账号，获取发评凭证后再回复');
+  }
+
+  const aid = bvidToAid(input.bvid);
+  const headers = await getBiliHeaders(sessdata, biliJct);
+  const body = new URLSearchParams({
+    type: '1',
+    oid: String(aid),
+    message: trimmed,
+    plat: '1',
+    csrf: biliJct.trim(),
+  });
+  if (input.rootRpid && input.rootRpid !== '0') {
+    body.set('root', input.rootRpid);
+    body.set('parent', input.parentRpid && input.parentRpid !== '0' ? input.parentRpid : input.rootRpid);
+  }
+
+  const res = await fetchWithRetry(
+    'https://api.bilibili.com/x/v2/reply/add',
+    {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Origin: 'https://www.bilibili.com',
+        Referer: `https://www.bilibili.com/video/${encodeURIComponent(input.bvid)}/`,
+      },
+      body: body.toString(),
+    },
+    10000,
+    0,
+  );
+  if (!res.ok) throw new Error(`发送评论请求失败 (HTTP ${res.status})`);
+  const json: any = await res.json();
+  if (json.code !== 0) {
+    const codeMsgMap: Record<number, string> = {
+      [-101]: 'B站登录已过期，请前往「内容源与设置」重新扫码登录',
+      [-111]: 'CSRF 校验失败，请前往「内容源与设置」退出后重新扫码登录 B站',
+      12002: '该视频评论区已关闭',
+      12015: '需要 B站人机验证，请稍后重试或前往原视频页面回复',
+      12016: '评论内容包含敏感词，无法发送',
+      12025: '评论字数过多',
+      12035: '发送过于频繁或账号权限受限，请稍后再试',
+    };
+    throw new Error(codeMsgMap[json.code] || json.message || `发送评论失败 (${json.code})`);
+  }
+
+  const replyObj = json.data?.reply;
+  const item: BiliCommentItem = replyObj
+    ? mapBiliComment(replyObj, false)
+    : {
+        rpid: String(json.data?.rpid_str || json.data?.rpid || Date.now()),
+        root: input.rootRpid || '0',
+        parent: input.parentRpid || input.rootRpid || '0',
+        uname: '我',
+        avatar: '',
+        level: 0,
+        isVip: false,
+        isPinned: false,
+        message: trimmed,
+        ctime: Math.floor(Date.now() / 1000),
+        likeCount: 0,
+        liked: false,
+        subReplyCount: 0,
+        location: '',
+        previewReplies: [],
+      };
+
+  return {
+    item,
+    message: String(json.data?.success_toast || '评论发送成功'),
+  };
+}
+
+export async function toggleBiliCommentLike(
+  bvid: string,
+  rpid: string,
+  like: boolean,
+  sessdata = '',
+  biliJct = '',
+): Promise<{ ok: boolean; liked: boolean }> {
+  if (!sessdata.trim() || !biliJct.trim()) {
+    throw new Error('请先在「内容源与设置」中重新扫码登录 B站账号后再点赞');
+  }
+  const aid = bvidToAid(bvid);
+  const headers = await getBiliHeaders(sessdata, biliJct);
+  const body = new URLSearchParams({
+    type: '1',
+    oid: String(aid),
+    rpid: String(rpid),
+    action: like ? '1' : '0',
+    csrf: biliJct.trim(),
+  });
+
+  const res = await fetchWithRetry(
+    'https://api.bilibili.com/x/v2/reply/action',
+    {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Origin: 'https://www.bilibili.com',
+        Referer: `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`,
+      },
+      body: body.toString(),
+    },
+    8000,
+    0,
+  );
+  if (!res.ok) throw new Error(`点赞请求失败 (HTTP ${res.status})`);
+  const json: any = await res.json();
+  if (json.code !== 0) {
+    throw new Error(json.message || `操作失败 (${json.code})`);
+  }
+  return { ok: true, liked: like };
 }
 
 function parseBiliDuration(raw: string): number {

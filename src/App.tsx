@@ -76,6 +76,7 @@ const FALLBACK_PREFS: UserPreferences = {
   dandanAppSecret: '',
   customDanmakuApi: '',
   biliSessdata: '',
+  biliJct: '',
   biliUserName: '',
   biliUserAvatar: '',
   mpvPath: '',

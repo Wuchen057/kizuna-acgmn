@@ -40,15 +40,19 @@ import {
   downloadOnlineNovelVolume,
   fetchSyncedLyricsOnline,
   generateBiliLoginQr,
+  getBiliSubComments,
+  getBiliVideoComments,
   getMangaDexChapterPages,
   getMangaDexChapters,
   getOnlineNovelVolumes,
   pollBiliLoginQr,
+  postBiliComment,
   resolveOnlineMusicStreamUrl,
   searchMangaDex,
   searchOnlineAnimeAcrossSources,
   searchOnlineMusicTracks,
   searchOnlineNovels,
+  toggleBiliCommentLike,
 } from './services/onlineSources';
 import type {
   AddPlaylistTrackInput,
@@ -609,6 +613,7 @@ function registerIpcHandlers(): void {
     if (res.status === 'success' && res.sessdata) {
       db.updatePreferences({
         biliSessdata: res.sessdata,
+        biliJct: res.biliJct || '',
         biliUserName: res.userName || 'B站用户',
         biliUserAvatar: res.userAvatar || '',
       });
@@ -621,8 +626,29 @@ function registerIpcHandlers(): void {
     };
   });
   ipcMain.handle('bili:logout', () =>
-    db.updatePreferences({ biliSessdata: '', biliUserName: '', biliUserAvatar: '' }),
+    db.updatePreferences({ biliSessdata: '', biliJct: '', biliUserName: '', biliUserAvatar: '' }),
   );
+
+  // Bilibili Video Comments (View / Sub-Replies / Reply / Like)
+  ipcMain.handle('bili:comments', (_e, bvid: string, sort: 'hot' | 'time' = 'hot', page = 1) => {
+    const prefs = db.getPreferences();
+    return getBiliVideoComments(bvid, sort, page, prefs.biliSessdata, prefs.biliJct);
+  });
+  ipcMain.handle('bili:sub-comments', (_e, bvid: string, rootRpid: string, page = 1) => {
+    const prefs = db.getPreferences();
+    return getBiliSubComments(bvid, rootRpid, page, prefs.biliSessdata, prefs.biliJct);
+  });
+  ipcMain.handle(
+    'bili:post-comment',
+    (_e, input: { bvid: string; message: string; rootRpid?: string; parentRpid?: string }) => {
+      const prefs = db.getPreferences();
+      return postBiliComment(input, prefs.biliSessdata, prefs.biliJct);
+    },
+  );
+  ipcMain.handle('bili:like-comment', (_e, bvid: string, rpid: string, like: boolean) => {
+    const prefs = db.getPreferences();
+    return toggleBiliCommentLike(bvid, rpid, like, prefs.biliSessdata, prefs.biliJct);
+  });
 
   // Music Player (Local FLAC/MP3/LRC + Bilibili Full Audio + Netease Bilingual Lyrics)
   ipcMain.handle('music:bind-local', async (_e, mediaId: number, mode: 'folder' | 'files') => {
