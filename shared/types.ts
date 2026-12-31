@@ -321,6 +321,52 @@ export interface OnlineMusicResult {
   durationLabel: string;
 }
 
+export interface MusicPlaylistSummary {
+  id: number;
+  name: string;
+  description: string;
+  coverUrl: string;
+  isDefault: boolean;
+  trackCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MusicPlaylistTrack {
+  id: number;
+  playlistId: number;
+  trackKey: string;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string;
+  durationSec: number;
+  source: 'local' | 'online';
+  bvid: string | null;
+  audioUrl: string;
+  localPath: string | null;
+  sourceLabel: string;
+  addedAt: string;
+}
+
+export interface MusicPlaylistDetail extends MusicPlaylistSummary {
+  tracks: MusicPlaylistTrack[];
+}
+
+export interface AddPlaylistTrackInput {
+  trackKey: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  coverUrl?: string;
+  durationSec?: number;
+  source?: 'local' | 'online';
+  bvid?: string | null;
+  audioUrl?: string;
+  localPath?: string | null;
+  sourceLabel?: string;
+}
+
 // ---------- Personalization & Annual Analytics ----------
 export interface UserPreferences {
   dynamicTheme: boolean;
@@ -670,6 +716,18 @@ export interface KizunaAPI {
   searchOnlineMusic: (keyword: string) => Promise<OnlineMusicResult[]>;
   resolveOnlineMusicStream: (track: OnlineMusicResult) => Promise<{ audioUrl: string; backupUrls: string[]; durationSec: number; qualityLabel: string }>;
   fetchOnlineLyrics: (title: string, artist?: string) => Promise<string | null>;
+
+  // Music Playlists (Custom Playlists + Default "我喜欢")
+  listMusicPlaylists: () => Promise<MusicPlaylistSummary[]>;
+  getMusicPlaylistDetail: (playlistId: number) => Promise<MusicPlaylistDetail | null>;
+  createMusicPlaylist: (name: string, description?: string) => Promise<MusicPlaylistSummary>;
+  updateMusicPlaylist: (id: number, name: string, description?: string) => Promise<MusicPlaylistSummary>;
+  deleteMusicPlaylist: (id: number) => Promise<void>;
+  addTrackToMusicPlaylist: (
+    playlistId: number,
+    track: AddPlaylistTrackInput,
+  ) => Promise<{ added: boolean; trackCount: number }>;
+  removeTrackFromMusicPlaylist: (playlistId: number, trackId: number) => Promise<void>;
 
   // Notes & Screenshots
   createNote: (input: CreateNoteInput) => Promise<MediaNote>;

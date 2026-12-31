@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { MediaItem, MediaStatus, MediaType } from '@shared/types';
+import type { MediaItem, MediaStatus, MediaType, MusicTrack } from '@shared/types';
 import {
   getStatusLabel,
   getStatusMeta,
@@ -24,6 +24,7 @@ import {
   STATUS_OPTIONS,
 } from '@/lib/constants';
 import { EditMediaModal } from '@/components/EditMediaModal';
+import { MusicPlaylistsPanel } from '@/components/MusicPlaylistsPanel';
 
 type SortMode = 'timeline' | 'added' | 'personal_rating' | 'external_rating';
 
@@ -33,6 +34,7 @@ interface PosterWallViewProps {
   onSelectMedia: (id: number) => void;
   onOpenAddModal: (defaultType: MediaType) => void;
   onResumeMedia: (item: MediaItem) => void;
+  onPlayMusicQueue?: (tracks: MusicTrack[], startIndex: number) => void;
   onLibraryChanged: () => Promise<void>;
 }
 
@@ -56,6 +58,7 @@ export const PosterWallView: React.FC<PosterWallViewProps> = ({
   onSelectMedia,
   onOpenAddModal,
   onResumeMedia,
+  onPlayMusicQueue,
   onLibraryChanged,
 }) => {
   const meta = MEDIA_TYPE_META[mediaType];
@@ -447,6 +450,11 @@ export const PosterWallView: React.FC<PosterWallViewProps> = ({
         <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-accent text-white text-xs font-medium shadow-2xl">
           {batchToast}
         </div>
+      )}
+
+      {/* Music Playlists Module (Default "我喜欢" + Custom Playlists + Quick Search & Play) */}
+      {mediaType === 'music' && onPlayMusicQueue && (
+        <MusicPlaylistsPanel onPlayQueue={onPlayMusicQueue} />
       )}
 
       {/* Header Bar */}

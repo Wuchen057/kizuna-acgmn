@@ -77,6 +77,16 @@ const api: KizunaAPI = {
   resolveOnlineMusicStream: (track) => ipcRenderer.invoke('music:resolve-stream', track),
   fetchOnlineLyrics: (title, artist) => ipcRenderer.invoke('music:online-lyrics', title, artist),
 
+  // Music Playlists
+  listMusicPlaylists: () => ipcRenderer.invoke('playlists:list'),
+  getMusicPlaylistDetail: (playlistId) => ipcRenderer.invoke('playlists:detail', playlistId),
+  createMusicPlaylist: (name, description) => ipcRenderer.invoke('playlists:create', name, description),
+  updateMusicPlaylist: (id, name, description) => ipcRenderer.invoke('playlists:update', id, name, description),
+  deleteMusicPlaylist: (id) => ipcRenderer.invoke('playlists:delete', id),
+  addTrackToMusicPlaylist: (playlistId, track) => ipcRenderer.invoke('playlists:add-track', playlistId, track),
+  removeTrackFromMusicPlaylist: (playlistId, trackId) =>
+    ipcRenderer.invoke('playlists:remove-track', playlistId, trackId),
+
   // Notes & Screenshots
   createNote: (input) => ipcRenderer.invoke('note:create', input),
   deleteNote: (noteId) => ipcRenderer.invoke('note:delete', noteId),

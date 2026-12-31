@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { MusicTrack } from '@shared/types';
 import { formatTime } from '@/lib/constants';
+import { AddToPlaylistButton, musicTrackToAddInput } from '@/components/MusicPlaylistsPanel';
 
 interface MusicPlayerBarProps {
   queue: MusicTrack[];
@@ -101,6 +102,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
   const [resolvingAudio, setResolvingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [qualityLabel, setQualityLabel] = useState<string>('');
+  const [playlistToast, setPlaylistToast] = useState<string | null>(null);
   const backupUrlsRef = useRef<string[]>([]);
   const backupCursorRef = useRef<number>(0);
 
@@ -669,7 +671,20 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
         </div>
 
         {/* Right Actions */}
-        <div className="flex items-center gap-3 w-52 justify-end">
+        <div className="flex items-center gap-2.5 w-68 justify-end">
+          {playlistToast && (
+            <div className="fixed bottom-20 right-6 z-50 px-3.5 py-2 rounded-xl bg-accent text-white text-xs font-medium shadow-2xl">
+              {playlistToast}
+            </div>
+          )}
+          <AddToPlaylistButton
+            compact
+            track={musicTrackToAddInput(track)}
+            onAdded={(msg) => {
+              setPlaylistToast(msg);
+              setTimeout(() => setPlaylistToast(null), 2600);
+            }}
+          />
           <button
             onClick={() => setExpanded(true)}
             className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/15 text-[11px] text-slate-200 cursor-pointer"

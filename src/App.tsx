@@ -456,6 +456,10 @@ export const App: React.FC = () => {
                   onSelectMedia={(id) => setSelectedMediaId(id)}
                   onOpenAddModal={(t) => handleOpenAddModal(t)}
                   onResumeMedia={(item) => handleResumeMedia(item)}
+                  onPlayMusicQueue={(tracks, startIndex) => {
+                    setMusicQueue(tracks);
+                    setMusicIndex(startIndex);
+                  }}
                   onLibraryChanged={loadLibrary}
                 />
               )}

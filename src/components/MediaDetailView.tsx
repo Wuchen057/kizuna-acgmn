@@ -51,6 +51,7 @@ import {
 } from '@/lib/constants';
 import type { ComicReaderChapter } from '@/components/ComicReaderModal';
 import type { NovelReaderSource } from '@/components/NovelReaderModal';
+import { AddToPlaylistButton, onlineMusicToAddInput } from '@/components/MusicPlaylistsPanel';
 
 interface MediaDetailViewProps {
   bundle: MediaDetailBundle;
@@ -1752,27 +1753,30 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  <button
-                    onClick={() => {
-                      const queue: MusicTrack[] = musicResults.map((m) => ({
-                        id: m.id,
-                        mediaId: item.id,
-                        title: m.title,
-                        artist: m.artist,
-                        album: m.album,
-                        coverUrl: m.coverUrl,
-                        durationSec: m.durationSec,
-                        audioUrl: m.previewUrl || '',
-                        bvid: m.bvid || null,
-                        source: 'online',
-                      }));
-                      onPlayMusicQueue(queue, idx);
-                    }}
-                    className="px-3.5 py-1.5 rounded-xl bg-accent hover:brightness-110 text-white text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    播放完整版 + 双语歌词
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <AddToPlaylistButton track={onlineMusicToAddInput(track)} onAdded={showToast} />
+                    <button
+                      onClick={() => {
+                        const queue: MusicTrack[] = musicResults.map((m) => ({
+                          id: m.id,
+                          mediaId: item.id,
+                          title: m.title,
+                          artist: m.artist,
+                          album: m.album,
+                          coverUrl: m.coverUrl,
+                          durationSec: m.durationSec,
+                          audioUrl: m.previewUrl || '',
+                          bvid: m.bvid || null,
+                          source: 'online',
+                        }));
+                        onPlayMusicQueue(queue, idx);
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-accent hover:brightness-110 text-white text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      播放完整版 + 双语歌词
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

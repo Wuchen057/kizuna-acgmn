@@ -51,6 +51,7 @@ import {
   searchOnlineNovels,
 } from './services/onlineSources';
 import type {
+  AddPlaylistTrackInput,
   AnnualReportDimension,
   ContentSource,
   CreateManualMediaInput,
@@ -691,6 +692,23 @@ function registerIpcHandlers(): void {
     });
   });
   ipcMain.handle('note:delete', (_e, noteId: number) => db.deleteNote(noteId));
+
+  // Music Playlists (Custom Playlists + Default "我喜欢")
+  ipcMain.handle('playlists:list', () => db.listMusicPlaylists());
+  ipcMain.handle('playlists:detail', (_e, playlistId: number) => db.getMusicPlaylistDetail(playlistId));
+  ipcMain.handle('playlists:create', (_e, name: string, description?: string) =>
+    db.createMusicPlaylist(name, description),
+  );
+  ipcMain.handle('playlists:update', (_e, id: number, name: string, description?: string) =>
+    db.updateMusicPlaylist(id, name, description),
+  );
+  ipcMain.handle('playlists:delete', (_e, id: number) => db.deleteMusicPlaylist(id));
+  ipcMain.handle('playlists:add-track', (_e, playlistId: number, track: AddPlaylistTrackInput) =>
+    db.addTrackToMusicPlaylist(playlistId, track),
+  );
+  ipcMain.handle('playlists:remove-track', (_e, playlistId: number, trackId: number) =>
+    db.removeTrackFromMusicPlaylist(playlistId, trackId),
+  );
 
   // Content Sources
   ipcMain.handle('sources:list', () => db.listSources());

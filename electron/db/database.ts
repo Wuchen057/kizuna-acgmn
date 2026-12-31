@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs, { type Database, type SqlValue } from 'sql.js';
 import type {
+  AddPlaylistTrackInput,
   AnnualReportData,
   AnnualReportDimension,
   AnnualTopImdbEpisode,
@@ -19,6 +20,9 @@ import type {
   MediaRelation,
   MediaStatus,
   MediaType,
+  MusicPlaylistDetail,
+  MusicPlaylistSummary,
+  MusicPlaylistTrack,
   OnlineAnimeEpisode,
   StaffMember,
   UpdateEpisodeInput,
@@ -129,6 +133,7 @@ export class KizunaDatabase {
 
     this.createSchema();
     this.seedDefaultSources();
+    this.seedDefaultPlaylists();
     this.flushSync();
   }
 
@@ -253,6 +258,36 @@ export class KizunaDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_activity_date ON activity_logs(date_key);
+
+      CREATE TABLE IF NOT EXISTS music_playlists (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        cover_url TEXT DEFAULT '',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS music_playlist_tracks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        playlist_id INTEGER NOT NULL REFERENCES music_playlists(id) ON DELETE CASCADE,
+        track_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        artist TEXT DEFAULT '',
+        album TEXT DEFAULT '',
+        cover_url TEXT DEFAULT '',
+        duration_sec INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'online',
+        bvid TEXT,
+        audio_url TEXT DEFAULT '',
+        local_path TEXT,
+        source_label TEXT DEFAULT '',
+        added_at TEXT NOT NULL,
+        UNIQUE(playlist_id, track_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_playlist_tracks_pid ON music_playlist_tracks(playlist_id, added_at DESC);
     `);
 
     // Safe schema migrations for existing databases
@@ -323,6 +358,21 @@ export class KizunaDatabase {
           [name, mediaType, kind, baseUrl, now],
         );
       }
+    }
+  }
+
+  private seedDefaultPlaylists(): void {
+    const existing = this.queryOne<{ id: number }>(
+      'SELECT id FROM music_playlists WHERE is_default = 1 LIMIT 1',
+    );
+    if (!existing) {
+      const now = new Date().toISOString();
+      this.run(
+        `INSERT INTO music_playlists (name, description, cover_url, is_default, created_at, updated_at)
+         VALUES (?, ?, '', 1, ?, ?)`,
+        ['我喜欢', '我收藏的心动二次元旋律', now, now],
+      );
+      this.persist();
     }
   }
 
@@ -1259,6 +1309,161 @@ export class KizunaDatabase {
 
   deleteSource(id: number): void {
     this.run('DELETE FROM content_sources WHERE id = ?', [id]);
+    this.persist();
+  }
+
+  // ---------- Music Playlists ----------
+  private mapPlaylistTrackRow(row: Record<string, unknown>): MusicPlaylistTrack {
+    return {
+      id: Number(row.id),
+      playlistId: Number(row.playlist_id),
+      trackKey: String(row.track_key ?? ''),
+      title: String(row.title ?? ''),
+      artist: String(row.artist ?? ''),
+      album: String(row.album ?? ''),
+      coverUrl: String(row.cover_url ?? ''),
+      durationSec: Number(row.duration_sec ?? 0),
+      source: row.source === 'local' ? 'local' : 'online',
+      bvid: row.bvid ? String(row.bvid) : null,
+      audioUrl: String(row.audio_url ?? ''),
+      localPath: row.local_path ? String(row.local_path) : null,
+      sourceLabel: String(row.source_label ?? ''),
+      addedAt: String(row.added_at ?? ''),
+    };
+  }
+
+  listMusicPlaylists(): MusicPlaylistSummary[] {
+    const rows = this.queryAll<{
+      id: number;
+      name: string;
+      description: string;
+      cover_url: string;
+      is_default: number;
+      created_at: string;
+      updated_at: string;
+      track_count: number;
+      latest_cover: string | null;
+    }>(
+      `SELECT p.*,
+              (SELECT COUNT(*) FROM music_playlist_tracks t WHERE t.playlist_id = p.id) AS track_count,
+              (SELECT t.cover_url FROM music_playlist_tracks t WHERE t.playlist_id = p.id AND t.cover_url != '' ORDER BY t.added_at DESC LIMIT 1) AS latest_cover
+       FROM music_playlists p
+       ORDER BY p.is_default DESC, p.created_at ASC`,
+    );
+
+    return rows.map((r) => ({
+      id: Number(r.id),
+      name: String(r.name),
+      description: String(r.description ?? ''),
+      coverUrl: String(r.cover_url || r.latest_cover || ''),
+      isDefault: Number(r.is_default) === 1,
+      trackCount: Number(r.track_count ?? 0),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  getMusicPlaylistDetail(playlistId: number): MusicPlaylistDetail | null {
+    const summary = this.listMusicPlaylists().find((p) => p.id === playlistId);
+    if (!summary) return null;
+    const tracks = this.queryAll(
+      'SELECT * FROM music_playlist_tracks WHERE playlist_id = ? ORDER BY added_at DESC, id DESC',
+      [playlistId],
+    ).map((r) => this.mapPlaylistTrackRow(r));
+    return { ...summary, tracks };
+  }
+
+  createMusicPlaylist(name: string, description = ''): MusicPlaylistSummary {
+    const cleanName = name.trim();
+    if (!cleanName) throw new Error('歌单名称不能为空');
+    const now = new Date().toISOString();
+    const id = this.run(
+      `INSERT INTO music_playlists (name, description, cover_url, is_default, created_at, updated_at)
+       VALUES (?, ?, '', 0, ?, ?)`,
+      [cleanName, description.trim(), now, now],
+    );
+    this.persist();
+    return this.listMusicPlaylists().find((p) => p.id === id)!;
+  }
+
+  updateMusicPlaylist(id: number, name: string, description = ''): MusicPlaylistSummary {
+    const cleanName = name.trim();
+    if (!cleanName) throw new Error('歌单名称不能为空');
+    const now = new Date().toISOString();
+    this.run('UPDATE music_playlists SET name = ?, description = ?, updated_at = ? WHERE id = ?', [
+      cleanName,
+      description.trim(),
+      now,
+      id,
+    ]);
+    this.persist();
+    const updated = this.listMusicPlaylists().find((p) => p.id === id);
+    if (!updated) throw new Error('未找到该歌单');
+    return updated;
+  }
+
+  deleteMusicPlaylist(id: number): void {
+    const row = this.queryOne<{ is_default: number }>('SELECT is_default FROM music_playlists WHERE id = ?', [id]);
+    if (!row) return;
+    if (Number(row.is_default) === 1) {
+      throw new Error('默认「我喜欢」歌单不可删除');
+    }
+    this.run('DELETE FROM music_playlists WHERE id = ?', [id]);
+    this.persist();
+  }
+
+  addTrackToMusicPlaylist(
+    playlistId: number,
+    track: AddPlaylistTrackInput,
+  ): { added: boolean; trackCount: number } {
+    const existsPlaylist = this.queryOne<{ id: number }>('SELECT id FROM music_playlists WHERE id = ?', [playlistId]);
+    if (!existsPlaylist) throw new Error('目标歌单不存在');
+
+    const key = track.trackKey.trim() || `${track.bvid || track.localPath || track.title}_${track.artist || ''}`;
+    const dup = this.queryOne<{ id: number }>(
+      'SELECT id FROM music_playlist_tracks WHERE playlist_id = ? AND track_key = ?',
+      [playlistId, key],
+    );
+
+    const now = new Date().toISOString();
+    let added = false;
+    if (!dup) {
+      this.run(
+        `INSERT INTO music_playlist_tracks (
+          playlist_id, track_key, title, artist, album, cover_url,
+          duration_sec, source, bvid, audio_url, local_path, source_label, added_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          playlistId,
+          key,
+          track.title.trim() || '未知曲目',
+          track.artist?.trim() ?? '',
+          track.album?.trim() ?? '',
+          track.coverUrl?.trim() ?? '',
+          Math.max(0, Math.round(track.durationSec ?? 0)),
+          track.source === 'local' ? 'local' : 'online',
+          track.bvid ?? null,
+          track.audioUrl ?? '',
+          track.localPath ?? null,
+          track.sourceLabel ?? '',
+          now,
+        ],
+      );
+      this.run('UPDATE music_playlists SET updated_at = ? WHERE id = ?', [now, playlistId]);
+      added = true;
+      this.persist();
+    }
+
+    const cntRow = this.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) as cnt FROM music_playlist_tracks WHERE playlist_id = ?',
+      [playlistId],
+    );
+    return { added, trackCount: Number(cntRow?.cnt ?? 0) };
+  }
+
+  removeTrackFromMusicPlaylist(playlistId: number, trackId: number): void {
+    this.run('DELETE FROM music_playlist_tracks WHERE id = ? AND playlist_id = ?', [trackId, playlistId]);
+    this.run('UPDATE music_playlists SET updated_at = ? WHERE id = ?', [new Date().toISOString(), playlistId]);
     this.persist();
   }
 
