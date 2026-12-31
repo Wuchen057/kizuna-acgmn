@@ -636,14 +636,11 @@ export async function getBiliVideoComments(
     ? `https://api.bilibili.com/x/v2/reply/main?type=1&oid=${aid}&mode=2&next=0&ps=20`
     : `https://api.bilibili.com/x/v2/reply?type=1&oid=${aid}&pn=${safePage}&ps=20&sort=${sortCode}`;
 
+  // Note: Keep origin-only Referer ('https://www.bilibili.com/') from getBiliHeaders;
+  // Chromium net.fetch rejects cross-origin Referer headers containing a path with ERR_BLOCKED_BY_CLIENT.
   const res = await fetchWithRetry(
     apiUrl,
-    {
-      headers: {
-        ...headers,
-        Referer: `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`,
-      },
-    },
+    { headers },
     9000,
     1,
   );
@@ -721,12 +718,7 @@ export async function getBiliSubComments(
 
   const res = await fetchWithRetry(
     `https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${aid}&root=${encodeURIComponent(rootRpid)}&pn=${safePage}&ps=10`,
-    {
-      headers: {
-        ...headers,
-        Referer: `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`,
-      },
-    },
+    { headers },
     9000,
     1,
   );
@@ -781,7 +773,6 @@ export async function postBiliComment(
         ...headers,
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         Origin: 'https://www.bilibili.com',
-        Referer: `https://www.bilibili.com/video/${encodeURIComponent(input.bvid)}/`,
       },
       body: body.toString(),
     },
@@ -858,7 +849,6 @@ export async function toggleBiliCommentLike(
         ...headers,
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         Origin: 'https://www.bilibili.com',
-        Referer: `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`,
       },
       body: body.toString(),
     },
