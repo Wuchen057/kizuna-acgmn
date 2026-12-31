@@ -157,6 +157,54 @@ function sanitizeFileName(name: string): string {
   return name.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_');
 }
 
+async function fetchLatestReleaseViaWebFallback(runtimeFetch: typeof fetch): Promise<any | null> {
+  const latestPageRes = await runtimeFetch(`https://github.com/${KIZUNA_GITHUB_REPO}/releases/latest`, {
+    headers: { 'User-Agent': USER_AGENT },
+    redirect: 'follow',
+  });
+  if (!latestPageRes.ok) return null;
+  const finalUrl = latestPageRes.url || '';
+  const tagMatch = finalUrl.match(/\/releases\/tag\/([^/?#]+)/);
+  if (!tagMatch?.[1]) return null;
+  const tagName = decodeURIComponent(tagMatch[1]);
+
+  const assets: Array<{ name: string; size: number; browser_download_url: string }> = [];
+  try {
+    const assetsRes = await runtimeFetch(
+      `https://github.com/${KIZUNA_GITHUB_REPO}/releases/expanded_assets/${encodeURIComponent(tagName)}`,
+      { headers: { 'User-Agent': USER_AGENT } },
+    );
+    if (assetsRes.ok) {
+      const html = await assetsRes.text();
+      const re = new RegExp(`href="(/${KIZUNA_GITHUB_REPO}/releases/download/[^"]+)"`, 'gi');
+      const seen = new Set<string>();
+      for (const m of html.matchAll(re)) {
+        const rel = m[1];
+        if (seen.has(rel)) continue;
+        seen.add(rel);
+        const rawName = decodeURIComponent(rel.split('/').pop() || '');
+        if (!rawName) continue;
+        assets.push({
+          name: rawName,
+          size: 0,
+          browser_download_url: `https://github.com${rel}`,
+        });
+      }
+    }
+  } catch {
+    // ignore asset scrape errors; release tag itself is still valid
+  }
+
+  return {
+    tag_name: tagName,
+    name: `Kizuna ${tagName}`,
+    published_at: '',
+    body: '',
+    html_url: finalUrl,
+    assets,
+  };
+}
+
 export class KizunaUpdater {
   private updatesDir: string;
   private onStateChange: (state: AppUpdateState) => void;
@@ -235,24 +283,33 @@ export class KizunaUpdater {
             releaseData = arr[0];
           }
         }
-        if (!releaseData) {
-          return this.emit({
-            status: 'up-to-date',
-            checkedAt: new Date().toISOString(),
-            release: null,
-            downloadedBytes: 0,
-            totalBytes: 0,
-            percent: 0,
-            speedBytesPerSec: 0,
-            downloadedFilePath: null,
-            message: `当前已是最新 v${currentVersion}（GitHub 仓库尚未发布正式安装包 Release）`,
-            error: null,
-          });
-        }
-      } else if (!latestRes.ok) {
-        throw new Error(`GitHub 接口返回 HTTP ${latestRes.status}`);
-      } else {
+      } else if (latestRes.ok) {
         releaseData = await latestRes.json();
+      } else if (latestRes.status === 403 || latestRes.status === 429) {
+        // Shared VPN/NAT IPs often hit GitHub REST API's 60 req/hr unauthenticated limit —
+        // seamlessly fall back to GitHub's rate-limit-free web releases redirect!
+        releaseData = await fetchLatestReleaseViaWebFallback(runtimeFetch);
+      } else {
+        // Try web fallback before failing
+        releaseData = await fetchLatestReleaseViaWebFallback(runtimeFetch);
+        if (!releaseData) {
+          throw new Error(`GitHub 接口返回 HTTP ${latestRes.status}`);
+        }
+      }
+
+      if (!releaseData) {
+        return this.emit({
+          status: 'up-to-date',
+          checkedAt: new Date().toISOString(),
+          release: null,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          speedBytesPerSec: 0,
+          downloadedFilePath: null,
+          message: `当前已是最新 v${currentVersion}（GitHub 仓库尚未发布正式安装包 Release）`,
+          error: null,
+        });
       }
 
       const tagName = String(releaseData?.tag_name || '').trim();
