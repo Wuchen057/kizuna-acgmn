@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronUp,
   Disc3,
@@ -11,6 +12,7 @@ import {
   Play,
   Repeat,
   Repeat1,
+  Save,
   Search,
   Shuffle,
   SkipBack,
@@ -93,6 +95,42 @@ const VISUALIZER_MODES: Array<{ id: VisualizerMode; label: string }> = [
 
 const VIZ_STORAGE_KEY = 'kizuna_music_viz_mode_v1';
 const MUSIC_DOCK_STORAGE_KEY = 'kizuna_music_dock_session_v1';
+const LYRIC_OFFSETS_STORAGE_KEY = 'kizuna_lyric_offsets_v1';
+
+function getLyricOffsetKey(track: MusicTrack): string {
+  if (track.bvid) return `bili_${track.bvid}`;
+  if (track.localPath) return `local_${track.localPath}`;
+  return `title_${track.title}_${track.artist}`;
+}
+
+function readSavedLyricOffset(track: MusicTrack | null): number {
+  if (!track) return 0;
+  try {
+    const raw = localStorage.getItem(LYRIC_OFFSETS_STORAGE_KEY);
+    if (!raw) return 0;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const v = map[getLyricOffsetKey(track)];
+    return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeSavedLyricOffset(track: MusicTrack, offsetSec: number): void {
+  try {
+    const raw = localStorage.getItem(LYRIC_OFFSETS_STORAGE_KEY);
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+    const key = getLyricOffsetKey(track);
+    if (Math.abs(offsetSec) < 0.01) {
+      delete map[key];
+    } else {
+      map[key] = Math.round(offsetSec * 10) / 10;
+    }
+    localStorage.setItem(LYRIC_OFFSETS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 /**
  * Logarithmic perceptual band mapper: spreads bass, vocals, and treble evenly across N bars
@@ -163,6 +201,8 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 
   const [lrcText, setLrcText] = useState<string | null>(null);
   const [loadingLrc, setLoadingLrc] = useState(false);
+  const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
+  const [savedLyricOffsetSec, setSavedLyricOffsetSec] = useState(0);
   const [showLrcSearch, setShowLrcSearch] = useState(false);
   const [lrcSearchDraft, setLrcSearchDraft] = useState('');
   const [resolvingAudio, setResolvingAudio] = useState(false);
@@ -308,6 +348,9 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     backupUrlsRef.current = [];
     backupCursorRef.current = 0;
     setLrcText(track.lrcText ?? null);
+    const loadedOffset = readSavedLyricOffset(track);
+    setLyricOffsetSec(loadedOffset);
+    setSavedLyricOffsetSec(loadedOffset);
     setShowLrcSearch(false);
     setLrcSearchDraft('');
 
@@ -705,13 +748,31 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 
   const parsedLyrics = useMemo(() => parseLrc(lrcText), [lrcText]);
   const activeLyricIdx = useMemo(() => {
+    // Positive lyricOffsetSec delays lyrics (useful when MV has an intro prelude); negative advances lyrics earlier
+    const effectiveTime = currentTime - lyricOffsetSec;
     let idx = -1;
     for (let i = 0; i < parsedLyrics.length; i++) {
-      if (currentTime >= parsedLyrics[i].time - 0.15) idx = i;
+      if (effectiveTime >= parsedLyrics[i].time - 0.15) idx = i;
       else break;
     }
     return idx;
-  }, [parsedLyrics, currentTime]);
+  }, [parsedLyrics, currentTime, lyricOffsetSec]);
+
+  const adjustLyricOffset = (delta: number) => {
+    setLyricOffsetSec((prev) => {
+      const next = delta === 0 ? 0 : Math.max(-60, Math.min(60, Math.round((prev + delta) * 10) / 10));
+      return next;
+    });
+  };
+
+  const handleSaveLyricOffset = () => {
+    if (!track) return;
+    writeSavedLyricOffset(track, lyricOffsetSec);
+    setSavedLyricOffsetSec(lyricOffsetSec);
+    const label = lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`;
+    setPlaylistToast(`已保存本曲歌词偏移（${label}），下次播放自动生效`);
+    setTimeout(() => setPlaylistToast(null), 2800);
+  };
 
   useEffect(() => {
     if (!expanded || activeLyricIdx < 0 || !lyricContainerRef.current) return;
@@ -976,6 +1037,73 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 </form>
               )}
 
+              {/* Per-Track Lyrics Timing Offset Adjuster + Save */}
+              {parsedLyrics.length > 0 && (
+                <div className="mb-3 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 text-slate-300">
+                    <span className="font-medium">歌词进度微调</span>
+                    <span className="text-[10px] text-slate-500 hidden sm:inline">（快了点 + 延后 · 慢了点 - 提前）</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[-2, -0.5].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => adjustLyricOffset(d)}
+                        title="歌词提前显示"
+                        className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/16 text-slate-200 font-medium tabular-nums cursor-pointer transition"
+                      >
+                        {d}s
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => adjustLyricOffset(0)}
+                      title="点击重置为 0.0s"
+                      className={`px-2.5 py-1 rounded-lg font-bold tabular-nums cursor-pointer transition min-w-[54px] text-center ${
+                        Math.abs(lyricOffsetSec) >= 0.05
+                          ? 'bg-sky-500/20 border border-sky-400/40 text-sky-200'
+                          : 'bg-black/35 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
+                    </button>
+                    {[0.5, 2].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => adjustLyricOffset(d)}
+                        title="歌词延后显示"
+                        className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/16 text-slate-200 font-medium tabular-nums cursor-pointer transition"
+                      >
+                        +{d}s
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={handleSaveLyricOffset}
+                      className={`ml-1 px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1 cursor-pointer transition ${
+                        Math.abs(lyricOffsetSec - savedLyricOffsetSec) >= 0.05
+                          ? 'bg-accent hover:brightness-110 text-white shadow-accent'
+                          : 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/30'
+                      }`}
+                    >
+                      {Math.abs(lyricOffsetSec - savedLyricOffsetSec) < 0.05 ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          已保存
+                        </>
+                      ) : (
+                        <>
+                          <Save className="w-3 h-3" />
+                          保存
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div
                 ref={lyricContainerRef}
                 className="flex-1 overflow-y-auto pr-3 space-y-5 py-16 mask-gradient"
@@ -992,7 +1120,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                       <button
                         key={`${entry.time}_${idx}`}
                         data-lyric-idx={idx}
-                        onClick={() => handleSeek(entry.time, true)}
+                        onClick={() => handleSeek(Math.max(0, entry.time + lyricOffsetSec), true)}
                         className={`block w-full text-left transition-all duration-300 cursor-pointer ${
                           active
                             ? 'text-white scale-[1.02] origin-left'
