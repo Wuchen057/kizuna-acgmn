@@ -1,6 +1,6 @@
 {
   "name": "kizuna-acgmn",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Kizuna — 个人 ACGMN 二次元文化鉴赏与收藏桌面端",
   "private": true,
   "main": "dist-electron/main.cjs",
