@@ -84,6 +84,37 @@ const FALLBACK_PREFS: UserPreferences = {
   mpvAnime4K: true,
 };
 
+const MUSIC_DOCK_STORAGE_KEY = 'kizuna_music_dock_session_v1';
+
+interface RestoredMusicSession {
+  queue: MusicTrack[];
+  currentIndex: number;
+  positionSec: number;
+  durationSec: number;
+  playMode: 'list' | 'one' | 'shuffle';
+  volume: number;
+}
+
+function loadSavedMusicSession(): RestoredMusicSession | null {
+  try {
+    const raw = localStorage.getItem(MUSIC_DOCK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RestoredMusicSession>;
+    if (!Array.isArray(parsed.queue) || parsed.queue.length === 0) return null;
+    const idx = Math.max(0, Math.min(parsed.queue.length - 1, Number(parsed.currentIndex ?? 0)));
+    return {
+      queue: parsed.queue,
+      currentIndex: idx,
+      positionSec: Math.max(0, Number(parsed.positionSec ?? 0)),
+      durationSec: Math.max(0, Number(parsed.durationSec ?? 0)),
+      playMode: parsed.playMode === 'one' || parsed.playMode === 'shuffle' ? parsed.playMode : 'list',
+      volume: typeof parsed.volume === 'number' ? Math.max(0, Math.min(1, parsed.volume)) : 0.85,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -119,9 +150,33 @@ export const App: React.FC = () => {
     source: NovelReaderSource;
   } | null>(null);
 
-  const [musicQueue, setMusicQueue] = useState<MusicTrack[]>([]);
-  const [musicIndex, setMusicIndex] = useState(0);
+  const [savedMusicBoot] = useState<RestoredMusicSession | null>(() => loadSavedMusicSession());
+  const [musicQueue, setMusicQueue] = useState<MusicTrack[]>(() => savedMusicBoot?.queue ?? []);
+  const [musicIndex, setMusicIndex] = useState<number>(() => savedMusicBoot?.currentIndex ?? 0);
+  const [musicAutoPlay, setMusicAutoPlay] = useState<boolean>(false);
+  const [musicInitialRestore, setMusicInitialRestore] = useState<{
+    positionSec: number;
+    durationSec: number;
+    playMode: 'list' | 'one' | 'shuffle';
+    volume: number;
+  } | null>(() =>
+    savedMusicBoot
+      ? {
+          positionSec: savedMusicBoot.positionSec,
+          durationSec: savedMusicBoot.durationSec,
+          playMode: savedMusicBoot.playMode,
+          volume: savedMusicBoot.volume,
+        }
+      : null,
+  );
   const [playingMusicCover, setPlayingMusicCover] = useState<string | null>(null);
+
+  const handleStartMusicQueue = useCallback((tracks: MusicTrack[], startIndex: number) => {
+    setMusicInitialRestore(null);
+    setMusicAutoPlay(true);
+    setMusicQueue(tracks);
+    setMusicIndex(startIndex);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setGlobalToast(msg);
@@ -423,10 +478,7 @@ export const App: React.FC = () => {
                       source,
                     })
                   }
-                  onPlayMusicQueue={(tracks, startIndex) => {
-                    setMusicQueue(tracks);
-                    setMusicIndex(startIndex);
-                  }}
+                  onPlayMusicQueue={handleStartMusicQueue}
                   onDeleted={async () => {
                     setSelectedMediaId(null);
                     await loadLibrary();
@@ -456,10 +508,7 @@ export const App: React.FC = () => {
                   onSelectMedia={(id) => setSelectedMediaId(id)}
                   onOpenAddModal={(t) => handleOpenAddModal(t)}
                   onResumeMedia={(item) => handleResumeMedia(item)}
-                  onPlayMusicQueue={(tracks, startIndex) => {
-                    setMusicQueue(tracks);
-                    setMusicIndex(startIndex);
-                  }}
+                  onPlayMusicQueue={handleStartMusicQueue}
                   onLibraryChanged={loadLibrary}
                 />
               )}
@@ -468,15 +517,27 @@ export const App: React.FC = () => {
         </div>
       </div>
 
-      {/* Persistent Global ACG Music Player Dock (Lazy Loaded on First Play) */}
+      {/* Persistent Global ACG Music Player Dock (Restores Last Session & Position Across Restarts!) */}
       {musicQueue.length > 0 && (
         <Suspense fallback={null}>
           <MusicPlayerBar
             queue={musicQueue}
             currentIndex={musicIndex}
-            onChangeIndex={setMusicIndex}
+            autoPlay={musicAutoPlay}
+            initialRestore={musicInitialRestore}
+            onChangeIndex={(nextIdx) => {
+              setMusicInitialRestore(null);
+              setMusicAutoPlay(true);
+              setMusicIndex(nextIdx);
+            }}
             onClosePlayer={() => {
+              try {
+                localStorage.removeItem(MUSIC_DOCK_STORAGE_KEY);
+              } catch {
+                // ignore
+              }
               setMusicQueue([]);
+              setMusicInitialRestore(null);
               setPlayingMusicCover(null);
             }}
             onActiveCoverChange={setPlayingMusicCover}

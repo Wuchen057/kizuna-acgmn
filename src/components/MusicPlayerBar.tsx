@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -27,6 +27,13 @@ import { AddToPlaylistButton, musicTrackToAddInput } from '@/components/MusicPla
 interface MusicPlayerBarProps {
   queue: MusicTrack[];
   currentIndex: number;
+  autoPlay?: boolean;
+  initialRestore?: {
+    positionSec: number;
+    durationSec: number;
+    playMode: 'list' | 'one' | 'shuffle';
+    volume: number;
+  } | null;
   onChangeIndex: (idx: number) => void;
   onClosePlayer: () => void;
   onActiveCoverChange?: (coverUrl: string | null) => void;
@@ -85,6 +92,7 @@ const VISUALIZER_MODES: Array<{ id: VisualizerMode; label: string }> = [
 ];
 
 const VIZ_STORAGE_KEY = 'kizuna_music_viz_mode_v1';
+const MUSIC_DOCK_STORAGE_KEY = 'kizuna_music_dock_session_v1';
 
 /**
  * Logarithmic perceptual band mapper: spreads bass, vocals, and treble evenly across N bars
@@ -121,6 +129,8 @@ function sampleLogBands(freqData: Uint8Array, bandCount: number): number[] {
 export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
   queue,
   currentIndex,
+  autoPlay = true,
+  initialRestore = null,
   onChangeIndex,
   onClosePlayer,
   onActiveCoverChange,
@@ -145,11 +155,11 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
   });
   const [showQueue, setShowQueue] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(0.85);
+  const [currentTime, setCurrentTime] = useState(() => initialRestore?.positionSec ?? 0);
+  const [duration, setDuration] = useState(() => initialRestore?.durationSec ?? 0);
+  const [volume, setVolume] = useState(() => initialRestore?.volume ?? 0.85);
   const [muted, setMuted] = useState(false);
-  const [playMode, setPlayMode] = useState<'list' | 'one' | 'shuffle'>('list');
+  const [playMode, setPlayMode] = useState<'list' | 'one' | 'shuffle'>(() => initialRestore?.playMode ?? 'list');
 
   const [lrcText, setLrcText] = useState<string | null>(null);
   const [loadingLrc, setLoadingLrc] = useState(false);
@@ -162,20 +172,137 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
   const backupUrlsRef = useRef<string[]>([]);
   const backupCursorRef = useRef<number>(0);
 
+  // Refs for seamless session restore (deferred load while paused, exact seek on Play!)
+  const restoreConsumedRef = useRef(false);
+  const pendingSeekSecRef = useRef<number>(initialRestore?.positionSec ?? 0);
+  const streamLoadedRef = useRef<boolean>(false);
+  const lastSavedTsRef = useRef<number>(0);
+  const currentTimeRef = useRef<number>(initialRestore?.positionSec ?? 0);
+  const durationRef = useRef<number>(initialRestore?.durationSec ?? 0);
+
   const track = queue[currentIndex] ?? null;
+
+  useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
+
+  useEffect(() => {
+    durationRef.current = duration;
+  }, [duration]);
+
+  const persistDockSession = useCallback(
+    (overridePosSec?: number) => {
+      if (queue.length === 0) return;
+      try {
+        // Strip transient Bilibili CDN URLs on tracks with bvid so next launch always resolves a fresh stream
+        const sanitizedQueue = queue.slice(0, 200).map((t) => (t.bvid ? { ...t, audioUrl: '' } : t));
+        const payload = {
+          queue: sanitizedQueue,
+          currentIndex: Math.max(0, Math.min(sanitizedQueue.length - 1, currentIndex)),
+          positionSec: Math.max(0, Math.floor((overridePosSec ?? currentTimeRef.current) * 10) / 10),
+          durationSec: Math.max(0, Math.floor(durationRef.current)),
+          playMode,
+          volume,
+        };
+        localStorage.setItem(MUSIC_DOCK_STORAGE_KEY, JSON.stringify(payload));
+        lastSavedTsRef.current = Date.now();
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [queue, currentIndex, playMode, volume],
+  );
+
+  // Persist immediately whenever queue, track index, playMode, or volume changes, and right before app closes
+  useEffect(() => {
+    persistDockSession();
+  }, [persistDockSession]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => persistDockSession(audioRef.current?.currentTime ?? currentTimeRef.current);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      persistDockSession(audioRef.current?.currentTime ?? currentTimeRef.current);
+    };
+  }, [persistDockSession]);
 
   useEffect(() => {
     onActiveCoverChange?.(track?.coverUrl || null);
   }, [track?.coverUrl, onActiveCoverChange]);
 
-  // Load track (fast direct CDN + automatic mirror failover) & fetch bilingual synced lyrics
+  const loadAndStartTrackStream = useCallback(
+    async (targetTrack: MusicTrack, shouldPlay: boolean, seekToSec: number, isCancelled?: () => boolean) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+
+      let playUrl = targetTrack.audioUrl;
+      if (!playUrl && targetTrack.bvid) {
+        setResolvingAudio(true);
+        try {
+          const resolved = await window.kizuna.resolveOnlineMusicStream({
+            id: targetTrack.id,
+            source: 'bilibili',
+            sourceLabel: 'B站完整版',
+            title: targetTrack.title,
+            artist: targetTrack.artist,
+            album: targetTrack.album,
+            coverUrl: targetTrack.coverUrl,
+            bvid: targetTrack.bvid,
+            durationSec: targetTrack.durationSec,
+            durationLabel: '',
+          });
+          if (isCancelled?.()) return;
+          playUrl = resolved.audioUrl;
+          backupUrlsRef.current = resolved.backupUrls || [];
+          setQualityLabel(resolved.qualityLabel || '完整版 AAC');
+          if (resolved.durationSec > 0) setDuration(resolved.durationSec);
+        } catch (err) {
+          if (!isCancelled?.()) {
+            setAudioError(err instanceof Error ? err.message : '解析完整版音频流失败');
+          }
+          return;
+        } finally {
+          if (!isCancelled?.()) setResolvingAudio(false);
+        }
+      }
+      if (!playUrl || isCancelled?.()) return;
+
+      pendingSeekSecRef.current = seekToSec;
+      streamLoadedRef.current = true;
+      audio.src = playUrl;
+      audio.volume = muted ? 0 : volume;
+      if (shouldPlay) {
+        if (audioCtxRef.current?.state === 'suspended') {
+          audioCtxRef.current.resume().catch(() => {});
+        }
+        audio.play().catch(() => {});
+      }
+    },
+    [muted, volume],
+  );
+
+  // Load track (supports paused cold-start restore without blasting audio on launch!) & fetch synced lyrics
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !track) return;
 
     let cancelled = false;
-    setCurrentTime(0);
-    setDuration(track.durationSec || 0);
+    const isInitialPausedRestore = !restoreConsumedRef.current && !autoPlay && Boolean(initialRestore);
+    restoreConsumedRef.current = true;
+
+    const startPos = isInitialPausedRestore ? initialRestore!.positionSec : 0;
+    const startDur = isInitialPausedRestore
+      ? initialRestore!.durationSec || track.durationSec || 0
+      : track.durationSec || 0;
+
+    setPlaying(false);
+    setCurrentTime(startPos);
+    currentTimeRef.current = startPos;
+    setDuration(startDur);
+    durationRef.current = startDur;
+    pendingSeekSecRef.current = startPos;
+    streamLoadedRef.current = false;
     setAudioError(null);
     setQualityLabel(track.source === 'local' ? '本地无损音频' : '');
     backupUrlsRef.current = [];
@@ -184,43 +311,17 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     setShowLrcSearch(false);
     setLrcSearchDraft('');
 
-    const startAudio = async () => {
-      let playUrl = track.audioUrl;
-      if (!playUrl && track.bvid) {
-        setResolvingAudio(true);
-        try {
-          const resolved = await window.kizuna.resolveOnlineMusicStream({
-            id: track.id,
-            source: 'bilibili',
-            sourceLabel: 'B站完整版',
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            coverUrl: track.coverUrl,
-            bvid: track.bvid,
-            durationSec: track.durationSec,
-            durationLabel: '',
-          });
-          if (cancelled) return;
-          playUrl = resolved.audioUrl;
-          backupUrlsRef.current = resolved.backupUrls || [];
-          setQualityLabel(resolved.qualityLabel || '完整版 AAC');
-          if (resolved.durationSec > 0) setDuration(resolved.durationSec);
-        } catch (err) {
-          if (!cancelled) {
-            setAudioError(err instanceof Error ? err.message : '解析完整版音频流失败');
-          }
-          return;
-        } finally {
-          if (!cancelled) setResolvingAudio(false);
-        }
+    audio.pause();
+    audio.removeAttribute('src');
+
+    if (isInitialPausedRestore) {
+      // Keep paused at saved timestamp! For local files, preload metadata quietly; for B站 streams, resolve on Play click.
+      if (track.audioUrl && !track.bvid) {
+        loadAndStartTrackStream(track, false, startPos, () => cancelled);
       }
-      if (!playUrl || cancelled) return;
-      audio.src = playUrl;
-      audio.volume = muted ? 0 : volume;
-      audio.play().catch(() => {});
-    };
-    startAudio();
+    } else {
+      loadAndStartTrackStream(track, true, 0, () => cancelled);
+    }
 
     const loadLyrics = async () => {
       if (track.lrcText) return;
@@ -622,10 +723,30 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 
   if (!track) return null;
 
+  const handleSeek = (sec: number, playIfDeferred = false) => {
+    setCurrentTime(sec);
+    currentTimeRef.current = sec;
+    pendingSeekSecRef.current = sec;
+    if (streamLoadedRef.current && audioRef.current?.src) {
+      audioRef.current.currentTime = sec;
+      if (playIfDeferred && audioRef.current.paused) {
+        audioRef.current.play().catch(() => {});
+      }
+    } else if (playIfDeferred && track) {
+      loadAndStartTrackStream(track, true, sec);
+    }
+    persistDockSession(sec);
+  };
+
   const togglePlay = () => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || !track) return;
     if (audioCtxRef.current?.state === 'suspended') audioCtxRef.current.resume().catch(() => {});
+    // If restored paused from previous session and stream isn't loaded yet, resolve & resume at exact saved position!
+    if (!streamLoadedRef.current || !audio.src) {
+      loadAndStartTrackStream(track, true, currentTimeRef.current);
+      return;
+    }
     audio.paused ? audio.play().catch(() => {}) : audio.pause();
   };
 
@@ -661,14 +782,38 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
         crossOrigin="anonymous"
         preload="auto"
         onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || track.durationSec || 0)}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onPause={() => {
+          setPlaying(false);
+          if (streamLoadedRef.current && audioRef.current) {
+            persistDockSession(audioRef.current.currentTime);
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          const dur = e.currentTarget.duration || track.durationSec || 0;
+          setDuration(dur);
+          durationRef.current = dur;
+          if (pendingSeekSecRef.current > 0.5) {
+            const targetSec = Math.min(pendingSeekSecRef.current, Math.max(0, dur - 1));
+            e.currentTarget.currentTime = targetSec;
+            setCurrentTime(targetSec);
+            currentTimeRef.current = targetSec;
+            pendingSeekSecRef.current = 0;
+          }
+        }}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          setCurrentTime(t);
+          currentTimeRef.current = t;
+          if (Date.now() - lastSavedTsRef.current >= 2000) {
+            persistDockSession(t);
+          }
+        }}
         onError={() => {
           // Automatic failover to next backup CDN mirror / proxy if direct CDN node fails
           const nextUrl = backupUrlsRef.current[backupCursorRef.current];
           if (nextUrl && audioRef.current) {
             backupCursorRef.current += 1;
+            pendingSeekSecRef.current = currentTimeRef.current;
             audioRef.current.src = nextUrl;
             audioRef.current.play().catch(() => {});
           } else {
@@ -847,9 +992,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                       <button
                         key={`${entry.time}_${idx}`}
                         data-lyric-idx={idx}
-                        onClick={() => {
-                          if (audioRef.current) audioRef.current.currentTime = entry.time;
-                        }}
+                        onClick={() => handleSeek(entry.time, true)}
                         className={`block w-full text-left transition-all duration-300 cursor-pointer ${
                           active
                             ? 'text-white scale-[1.02] origin-left'
@@ -885,11 +1028,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 max={duration || 1}
                 step={0.2}
                 value={currentTime}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (audioRef.current) audioRef.current.currentTime = v;
-                  setCurrentTime(v);
-                }}
+                onChange={(e) => handleSeek(Number(e.target.value))}
                 className="flex-1 accent-indigo-500 h-1.5 cursor-pointer"
               />
               <span>{formatTime(duration)}</span>
@@ -1065,11 +1204,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
               max={duration || 1}
               step={0.2}
               value={currentTime}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (audioRef.current) audioRef.current.currentTime = v;
-                setCurrentTime(v);
-              }}
+              onChange={(e) => handleSeek(Number(e.target.value))}
               className="flex-1 accent-indigo-500 h-1 cursor-pointer"
             />
             <span>{formatTime(duration)}</span>
