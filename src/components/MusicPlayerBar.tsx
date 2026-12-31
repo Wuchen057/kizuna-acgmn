@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Disc3,
+  Keyboard,
   ListMusic,
   Loader2,
   Music2,
@@ -192,6 +193,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     return 'mirror';
   });
   const [showQueue, setShowQueue] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(() => initialRestore?.positionSec ?? 0);
   const [duration, setDuration] = useState(() => initialRestore?.durationSec ?? 0);
@@ -782,24 +784,31 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     }
   }, [activeLyricIdx, expanded]);
 
-  if (!track) return null;
+  const showQuickToast = useCallback((msg: string) => {
+    setPlaylistToast(msg);
+    setTimeout(() => setPlaylistToast(null), 2000);
+  }, []);
 
-  const handleSeek = (sec: number, playIfDeferred = false) => {
-    setCurrentTime(sec);
-    currentTimeRef.current = sec;
-    pendingSeekSecRef.current = sec;
-    if (streamLoadedRef.current && audioRef.current?.src) {
-      audioRef.current.currentTime = sec;
-      if (playIfDeferred && audioRef.current.paused) {
-        audioRef.current.play().catch(() => {});
+  const handleSeek = useCallback(
+    (sec: number, playIfDeferred = false) => {
+      const clamped = Math.max(0, Math.min(durationRef.current || sec, sec));
+      setCurrentTime(clamped);
+      currentTimeRef.current = clamped;
+      pendingSeekSecRef.current = clamped;
+      if (streamLoadedRef.current && audioRef.current?.src) {
+        audioRef.current.currentTime = clamped;
+        if (playIfDeferred && audioRef.current.paused) {
+          audioRef.current.play().catch(() => {});
+        }
+      } else if (playIfDeferred && track) {
+        loadAndStartTrackStream(track, true, clamped);
       }
-    } else if (playIfDeferred && track) {
-      loadAndStartTrackStream(track, true, sec);
-    }
-    persistDockSession(sec);
-  };
+      persistDockSession(clamped);
+    },
+    [track, loadAndStartTrackStream, persistDockSession],
+  );
 
-  const togglePlay = () => {
+  const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !track) return;
     if (audioCtxRef.current?.state === 'suspended') audioCtxRef.current.resume().catch(() => {});
@@ -809,9 +818,9 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
       return;
     }
     audio.paused ? audio.play().catch(() => {}) : audio.pause();
-  };
+  }, [track, loadAndStartTrackStream]);
 
-  const handleNext = () => {
+  const handleNext = useCallback(() => {
     if (queue.length === 0) return;
     if (playMode === 'one' && audioRef.current) {
       audioRef.current.currentTime = 0;
@@ -825,16 +834,198 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
       return;
     }
     onChangeIndex((currentIndex + 1) % queue.length);
-  };
+  }, [queue.length, playMode, currentIndex, onChangeIndex]);
 
-  const handlePrev = () => {
+  const handlePrev = useCallback(() => {
     if (queue.length === 0) return;
     onChangeIndex((currentIndex - 1 + queue.length) % queue.length);
-  };
+  }, [queue.length, currentIndex, onChangeIndex]);
 
-  const cyclePlayMode = () => {
-    setPlayMode((m) => (m === 'list' ? 'one' : m === 'one' ? 'shuffle' : 'list'));
-  };
+  const cyclePlayMode = useCallback(() => {
+    setPlayMode((m) => {
+      const next = m === 'list' ? 'one' : m === 'one' ? 'shuffle' : 'list';
+      showQuickToast(next === 'one' ? '单曲循环' : next === 'shuffle' ? '随机播放' : '列表循环');
+      return next;
+    });
+  }, [showQuickToast]);
+
+  const adjustVolume = useCallback(
+    (delta: number) => {
+      setVolume((prev) => {
+        const next = Math.max(0, Math.min(1, Math.round((prev + delta) * 20) / 20));
+        setMuted(next === 0);
+        if (audioRef.current) {
+          audioRef.current.volume = next;
+          audioRef.current.muted = next === 0;
+        }
+        showQuickToast(`音量 ${Math.round(next * 100)}%`);
+        return next;
+      });
+    },
+    [showQuickToast],
+  );
+
+  const toggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      if (audioRef.current) audioRef.current.muted = next;
+      showQuickToast(next ? '已静音' : `取消静音 (${Math.round(volume * 100)}%)`);
+      return next;
+    });
+  }, [volume, showQuickToast]);
+
+  // Native OS Media Session API (supports hardware keyboard Play/Pause/Prev/Next media keys & Windows flyout!)
+  useEffect(() => {
+    if (!track || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title,
+        artist: track.artist || 'Kizuna ACG',
+        album: track.album || 'Kizuna 私人二次元基地',
+        artwork: track.coverUrl ? [{ src: track.coverUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
+      });
+      navigator.mediaSession.setActionHandler('play', () => togglePlay());
+      navigator.mediaSession.setActionHandler('pause', () => togglePlay());
+      navigator.mediaSession.setActionHandler('previoustrack', () => handlePrev());
+      navigator.mediaSession.setActionHandler('nexttrack', () => handleNext());
+      navigator.mediaSession.setActionHandler('seekbackward', () => handleSeek(currentTimeRef.current - 5));
+      navigator.mediaSession.setActionHandler('seekforward', () => handleSeek(currentTimeRef.current + 5));
+    } catch {
+      // ignore unsupported action handlers
+    }
+    return () => {
+      try {
+        navigator.mediaSession.setActionHandler('play', null);
+        navigator.mediaSession.setActionHandler('pause', null);
+        navigator.mediaSession.setActionHandler('previoustrack', null);
+        navigator.mediaSession.setActionHandler('nexttrack', null);
+        navigator.mediaSession.setActionHandler('seekbackward', null);
+        navigator.mediaSession.setActionHandler('seekforward', null);
+      } catch {
+        // ignore
+      }
+    };
+  }, [track, togglePlay, handlePrev, handleNext, handleSeek]);
+
+  // Global & Fullscreen Keyboard Shortcuts (conflict-free with inputs & video player!)
+  useEffect(() => {
+    if (!track) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.code === 'Escape' && expanded) {
+        e.preventDefault();
+        if (showLrcSearch) setShowLrcSearch(false);
+        else if (showShortcuts) setShowShortcuts(false);
+        else if (showQueue) setShowQueue(false);
+        else setExpanded(false);
+        return;
+      }
+
+      if (isEditable) return;
+
+      // Avoid stealing single-key shortcuts when the VideoPlayerModal is open on top of mini dock
+      const videoModalActive = !expanded && Boolean(document.querySelector('video'));
+      if (videoModalActive) return;
+
+      // Global Ctrl shortcuts (work anywhere in the app while music dock is present!)
+      if (e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (e.code === 'ArrowLeft') {
+          e.preventDefault();
+          handlePrev();
+          return;
+        }
+        if (e.code === 'ArrowRight') {
+          e.preventDefault();
+          handleNext();
+          return;
+        }
+        if (e.code === 'ArrowUp') {
+          e.preventDefault();
+          adjustVolume(0.05);
+          return;
+        }
+        if (e.code === 'ArrowDown') {
+          e.preventDefault();
+          adjustVolume(-0.05);
+          return;
+        }
+        if (e.code === 'KeyM') {
+          e.preventDefault();
+          toggleMute();
+          return;
+        }
+      }
+
+      // Space: Play / Pause (works in expanded view, and in main view when no interactive button has focus)
+      if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (expanded || (target?.tagName !== 'BUTTON' && target?.tagName !== 'A')) {
+          e.preventDefault();
+          togglePlay();
+          return;
+        }
+      }
+
+      // Single-key shortcuts exclusive to expanded Music Sanctuary view
+      if (!expanded || e.ctrlKey || e.altKey || e.metaKey) return;
+
+      if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        handleSeek(currentTimeRef.current - 5);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        handleSeek(currentTimeRef.current + 5);
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        adjustVolume(0.05);
+      } else if (e.code === 'ArrowDown') {
+        e.preventDefault();
+        adjustVolume(-0.05);
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        toggleMute();
+      } else if (e.code === 'KeyP') {
+        e.preventDefault();
+        handlePrev();
+      } else if (e.code === 'KeyN') {
+        e.preventDefault();
+        handleNext();
+      } else if (e.code === 'KeyL') {
+        e.preventDefault();
+        cyclePlayMode();
+      } else if (e.code === 'BracketLeft') {
+        e.preventDefault();
+        adjustLyricOffset(-0.5);
+      } else if (e.code === 'BracketRight') {
+        e.preventDefault();
+        adjustLyricOffset(0.5);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    track,
+    expanded,
+    showLrcSearch,
+    showShortcuts,
+    showQueue,
+    togglePlay,
+    handlePrev,
+    handleNext,
+    handleSeek,
+    adjustVolume,
+    toggleMute,
+    cyclePlayMode,
+  ]);
+
+  if (!track) return null;
 
   return (
     <>
@@ -916,13 +1107,63 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 Kizuna ACG 音乐殿堂 · {qualityLabel || (track.source === 'local' ? '本地无损音源' : '完整版在线音频流')}
               </span>
             </div>
-            <button
-              onClick={() => setShowQueue((v) => !v)}
-              className="px-3.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer"
-            >
-              <ListMusic className="w-4 h-4" />
-              播放队列 ({queue.length})
-            </button>
+            <div className="flex items-center gap-2 relative">
+              <button
+                type="button"
+                onClick={() => setShowShortcuts((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition ${
+                  showShortcuts
+                    ? 'bg-accent text-white'
+                    : 'bg-white/[0.08] hover:bg-white/15 text-slate-200'
+                }`}
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+                快捷键
+              </button>
+              <button
+                onClick={() => setShowQueue((v) => !v)}
+                className="px-3.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                <ListMusic className="w-4 h-4" />
+                播放队列 ({queue.length})
+              </button>
+
+              {showShortcuts && (
+                <div className="absolute right-0 top-full mt-2 w-72 p-4 rounded-2xl bg-[#111524]/98 backdrop-blur-xl border border-white/15 shadow-2xl z-40 space-y-2 text-xs">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-white/10">
+                    <span className="font-semibold text-white">音乐播放快捷键</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowShortcuts(false)}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {[
+                    ['Space', '播放 / 暂停（全局可用）'],
+                    ['Ctrl + ← / →', '上一首 / 下一首（全局可用）'],
+                    ['Ctrl + ↑ / ↓', '音量增减 5%（全局可用）'],
+                    ['Ctrl + M', '静音切换（全局可用）'],
+                    ['← / →', '快退 / 快进 5 秒（全屏页）'],
+                    ['P / N', '上一首 / 下一首（全屏页）'],
+                    ['L', '切换循环 / 随机模式（全屏页）'],
+                    ['[ / ]', '歌词微调 -0.5s / +0.5s（全屏页）'],
+                    ['Esc', '收起全屏唱片界面'],
+                  ].map(([k, desc]) => (
+                    <div key={k} className="flex items-center justify-between gap-2 text-[11px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 text-slate-100 font-mono text-[10px]">
+                        {k}
+                      </kbd>
+                      <span className="text-slate-300">{desc}</span>
+                    </div>
+                  ))}
+                  <div className="pt-1.5 border-t border-white/10 text-[10px] text-slate-400">
+                    同时支持键盘自带硬件多媒体按键与系统媒体浮窗控制。
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Center: Rotating Vinyl + Spectrum + Bilingual Synced Lyrics */}
