@@ -11,6 +11,7 @@ import {
   Play,
   Repeat,
   Repeat1,
+  Search,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -99,6 +100,8 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 
   const [lrcText, setLrcText] = useState<string | null>(null);
   const [loadingLrc, setLoadingLrc] = useState(false);
+  const [showLrcSearch, setShowLrcSearch] = useState(false);
+  const [lrcSearchDraft, setLrcSearchDraft] = useState('');
   const [resolvingAudio, setResolvingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [qualityLabel, setQualityLabel] = useState<string>('');
@@ -125,6 +128,8 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     backupUrlsRef.current = [];
     backupCursorRef.current = 0;
     setLrcText(track.lrcText ?? null);
+    setShowLrcSearch(false);
+    setLrcSearchDraft('');
 
     const startAudio = async () => {
       let playUrl = track.audioUrl;
@@ -186,7 +191,25 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [track?.id, track?.audioUrl, track?.bvid]);
+  }, [track?.id, track?.audioUrl, track?.bvid, track?.title]);
+
+  const handleManualLyricsSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = lrcSearchDraft.trim();
+    if (!q) return;
+    setLoadingLrc(true);
+    try {
+      const res = await window.kizuna.fetchOnlineLyrics(q, '');
+      setLrcText(res);
+      setShowLrcSearch(false);
+      if (!res) {
+        setPlaylistToast(`未找到「${q}」的匹配歌词`);
+        setTimeout(() => setPlaylistToast(null), 2600);
+      }
+    } finally {
+      setLoadingLrc(false);
+    }
+  };
 
   // Web Audio API frequency visualizer when expanded
   useEffect(() => {
@@ -415,15 +438,47 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 
             {/* Right: Bilingual Synced Lyrics */}
             <div className="lg:col-span-7 h-full max-h-[54vh] flex flex-col">
-              <div className="text-xs text-slate-400 mb-3 flex items-center justify-between">
-                <span>同步歌词（支持本地 .lrc / 在线 LrcLib 自动匹配与双语排版）</span>
-                {loadingLrc && (
-                  <span className="flex items-center gap-1 text-accent">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    匹配歌词中...
-                  </span>
-                )}
+              <div className="text-xs text-slate-400 mb-3 flex flex-wrap items-center justify-between gap-2">
+                <span>同步歌词（网易云双语精准匹配 / LrcLib / 本地 .lrc）</span>
+                <div className="flex items-center gap-2">
+                  {loadingLrc && (
+                    <span className="flex items-center gap-1 text-accent">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      匹配歌词中...
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLrcSearch((v) => !v);
+                      setLrcSearchDraft(track.title);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/15 text-[11px] text-slate-200 flex items-center gap-1 cursor-pointer transition"
+                  >
+                    <Search className="w-3 h-3" />
+                    手动搜词
+                  </button>
+                </div>
               </div>
+
+              {showLrcSearch && (
+                <form onSubmit={handleManualLyricsSearch} className="mb-3 flex gap-1.5">
+                  <input
+                    autoFocus
+                    value={lrcSearchDraft}
+                    onChange={(e) => setLrcSearchDraft(e.target.value)}
+                    placeholder="输入精确歌名重新匹配歌词（如：BITE! 咬合力 / pinKing）..."
+                    className="flex-1 px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none focus:border-accent"
+                  />
+                  <button
+                    type="submit"
+                    disabled={loadingLrc}
+                    className="px-3.5 py-1.5 rounded-xl bg-accent text-white text-xs font-medium cursor-pointer"
+                  >
+                    重新匹配
+                  </button>
+                </form>
+              )}
 
               <div
                 ref={lyricContainerRef}

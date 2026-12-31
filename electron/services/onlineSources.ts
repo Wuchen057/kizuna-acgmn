@@ -725,22 +725,127 @@ export async function resolveOnlineMusicStreamUrl(
   return result;
 }
 
-function cleanSongTitleForLyrics(raw: string): string {
-  // Extract quoted song title like 「勇者」 or 《红莲华》 if present (common in Bilibili titles!)
-  const quoted = raw.match(/[「《『【]([^」》』】]{1,28})[」》』】]/g);
-  if (quoted) {
-    const candidate = quoted
-      .map((q) => q.slice(1, -1).trim())
-      .find((s) => !/完整版|官方|MV|4K|Hi-?Res|无损|主题曲|片头曲|片尾曲|OP|ED|OST|纯享|高音质|字幕/i.test(s));
-    if (candidate && candidate.length >= 2) return candidate;
+const LYRIC_NOISE_SEG_RE =
+  /^(?:百万级?录音棚.*|.*录音棚试听.*|省流.*|完整版|官方MV|MV|4K|Hi-?Res|无损|纯享版?|歌词版?|高音质|字幕)$/i;
+const LYRIC_FRANCHISE_NOISE_RE =
+  /完整版|官方|MV|4K|Hi-?Res|无损|主题曲|片头曲|片尾曲|OP|ED|OST|纯享|高音质|字幕|录音棚|试听|省流/i;
+
+function parseMusicTitleForLyrics(raw: string): { song: string; franchise: string } {
+  let franchise = '';
+  // Leading 《Franchise》 or 【Franchise】 followed by more content is almost always the game/anime name (e.g. 《绝区零》, 《原神》)
+  const leadFranchise = raw.match(/(?:^|～|~|\s|听)[《【]([^》】]{2,20})[》】](?=.{2,})/);
+  if (leadFranchise && !LYRIC_FRANCHISE_NOISE_RE.test(leadFranchise[1])) {
+    franchise = leadFranchise[1].trim();
   }
-  return raw
-    .replace(/【[^】]*】/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\([^\)]*\)/g, ' ')
-    .replace(/完整版|官方MV|MV|4K|Hi-?Res|无损|主题曲|片头曲|片尾曲|纯享版?|歌词版?/gi, ' ')
+
+  let song = '';
+
+  // Rule 1: Split by | / 丨 / ｜ — e.g. "《绝区零》艾莲EP丨BITE! 咬合力" -> "BITE! 咬合力"
+  const pipeParts = raw
+    .split(/[|丨｜]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (pipeParts.length >= 2) {
+    const candidates = pipeParts
+      .slice(1)
+      .filter((p) => !LYRIC_NOISE_SEG_RE.test(p) && !/录音棚|试听|省流/.test(p));
+    if (candidates.length > 0) {
+      song = candidates[0];
+    }
+  }
+
+  // Rule 2: Look for quoted song title 「...」 / 『...』 / 《...》 AFTER removing the franchise prefix
+  if (!song) {
+    const afterFranchise = franchise
+      ? raw.replace(new RegExp(`[《【]${franchise.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[》】]`), ' ')
+      : raw;
+    const quotes = [...afterFranchise.matchAll(/[「『《]([^」』》]{1,40})[」』》]/g)]
+      .map((m) => m[1].trim())
+      .filter((s) => s && !LYRIC_FRANCHISE_NOISE_RE.test(s));
+    if (quotes.length > 0) {
+      // Last quoted segment is almost always the actual song title (e.g. 「耀嘉音」角色曲《乐园游梦记》 -> 乐园游梦记)
+      song = quotes[quotes.length - 1];
+    }
+  }
+
+  // Rule 3: Fallback cleanup when no pipes or quotes matched
+  if (!song) {
+    song = raw
+      .replace(/【[^】]*】/g, ' ')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\([^\)]*\)/g, ' ')
+      .replace(/[《][^》]*[》]/g, ' ')
+      .replace(
+        /百万级?录音棚试?听?|省流[：:]?[^～~]*[～~]?|完整版|官方MV|MV|EP|4K|Hi-?Res|无损|主题曲|片头曲|片尾曲|纯享版?|歌词版?/gi,
+        ' ',
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  // Clean trailing decorations
+  song = song
+    .replace(/\s*[-–—]\s*(完整版|官方.*|纯享.*|天琴座.*|录音棚.*)$/i, '')
+    .replace(/【[^】]*】/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  return { song, franchise };
+}
+
+function normLyricKey(s: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[\s\-_·・:：!！?？~～「」『』《》()（）\[\]【】.,，。'"`’‘+]/g, '');
+}
+
+function buildSongSubTokens(song: string): string[] {
+  const tokens = new Set<string>();
+  const full = normLyricKey(song);
+  if (full) tokens.add(full);
+  const cjk = (song.match(/[\u4e00-\u9fff\u3040-\u30ff]+/g) || []).join('');
+  const latin = (song.match(/[a-zA-Z0-9%]+/g) || []).join('');
+  if (cjk.length >= 1) tokens.add(normLyricKey(cjk));
+  if (latin.length >= 3) tokens.add(normLyricKey(latin));
+  return [...tokens].filter(Boolean);
+}
+
+function scoreNeteaseLyricCandidate(s: any, song: string, franchise: string, artistHint: string): number {
+  const sName = normLyricKey(s?.name ?? '');
+  const sAlia = (Array.isArray(s?.alia) ? s.alia : []).map(normLyricKey).join(' ');
+  const sAlbum = normLyricKey(s?.al?.name ?? '');
+  const sArtists = (Array.isArray(s?.ar) ? s.ar : []).map((a: any) => normLyricKey(a?.name ?? '')).join(' ');
+  const tokens = buildSongSubTokens(song);
+  const franNorm = normLyricKey(franchise);
+  const artNorm = normLyricKey(artistHint);
+
+  let score = 0;
+  for (const tok of tokens) {
+    if (!tok) continue;
+    if (sName === tok) score = Math.max(score, 100);
+    else if (tok.length >= 2 && (sName.includes(tok) || tok.includes(sName))) score = Math.max(score, 78);
+    else if (tok.length >= 2 && sAlia.includes(tok)) score = Math.max(score, 72);
+    else if (tok.length === 1 && sName === tok) score = Math.max(score, 90);
+  }
+  if (score === 0) return 0; // Never accept a song whose title doesn't match!
+
+  if (franNorm) {
+    const isHoyo = /绝区零|原神|星穹铁道|崩坏/.test(franchise);
+    if (
+      sAlbum.includes(franNorm) ||
+      sArtists.includes(franNorm) ||
+      sName.includes(franNorm) ||
+      sAlia.includes(franNorm)
+    ) {
+      score += 35;
+    } else if (isHoyo && /hoyomix|三zstudio|mihoyo|塞壬/.test(sArtists + sAlbum)) {
+      score += 35;
+    }
+  }
+  if (artNorm && artNorm.length >= 2 && sArtists.includes(artNorm)) {
+    score += 20;
+  }
+  return score;
 }
 
 function mergeBilingualLrc(orig: string, trans: string): string {
@@ -749,54 +854,84 @@ function mergeBilingualLrc(orig: string, trans: string): string {
 }
 
 /**
- * Fetch synchronized bilingual (Japanese + Chinese) lyrics via Netease Cloud Music, with LrcLib fallback
+ * Fetch synchronized bilingual (Japanese/English + Chinese) lyrics via Netease Cloud Music with strict title matching,
+ * falling back to LrcLib only when the title matches accurately.
  */
 export async function fetchSyncedLyricsOnline(title: string, artist = ''): Promise<string | null> {
-  const cleanedTitle = cleanSongTitleForLyrics(title);
-  if (!cleanedTitle) return null;
+  const { song, franchise } = parseMusicTitleForLyrics(title);
+  if (!song) return null;
 
-  // 1. Try Netease Cloud Music (best bilingual Japanese + Chinese lyrics for ACG songs!)
+  const queries = [
+    franchise ? `${song} ${franchise}` : song,
+    song,
+    ...buildSongSubTokens(song)
+      .filter((tk) => tk.length >= 2)
+      .map((tk) => (franchise ? `${tk} ${franchise}` : tk)),
+  ]
+    .filter((q, idx, arr) => q && arr.indexOf(q) === idx)
+    .slice(0, 3);
+
+  // 1. Try Netease Cloud Music (scored candidates — prevents matching unrelated songs!)
   try {
-    const searchUrl = `https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(cleanedTitle)}&type=1&limit=5`;
-    const sr = await fetchWithRetry(
-      searchUrl,
-      { headers: { 'User-Agent': BROWSER_UA, Referer: 'https://music.163.com' } },
-      5500,
-      0,
-    );
-    if (sr.ok) {
+    const candidateMap = new Map<number, { songObj: any; score: number }>();
+    for (const q of queries) {
+      const searchUrl = `https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(q)}&type=1&limit=8`;
+      const sr = await fetchWithRetry(
+        searchUrl,
+        { headers: { 'User-Agent': BROWSER_UA, Referer: 'https://music.163.com' } },
+        5500,
+        0,
+      );
+      if (!sr.ok) continue;
       const sj: any = await sr.json();
       const songs: any[] = sj?.result?.songs ?? [];
-      for (const s of songs.slice(0, 3)) {
-        const lr = await fetchWithRetry(
-          `https://music.163.com/api/song/lyric?id=${s.id}&lv=1&tv=1`,
-          { headers: { 'User-Agent': BROWSER_UA, Referer: 'https://music.163.com' } },
-          5000,
-          0,
-        );
-        if (!lr.ok) continue;
-        const lj: any = await lr.json();
-        const origLrc = String(lj?.lrc?.lyric ?? '');
-        const transLrc = String(lj?.tlyric?.lyric ?? '');
-        if (origLrc.trim()) {
-          return mergeBilingualLrc(origLrc, transLrc);
+      for (const s of songs) {
+        const sc = scoreNeteaseLyricCandidate(s, song, franchise, artist);
+        if (sc >= 65) {
+          const prev = candidateMap.get(Number(s.id));
+          if (!prev || sc > prev.score) {
+            candidateMap.set(Number(s.id), { songObj: s, score: sc });
+          }
         }
+      }
+      if ([...candidateMap.values()].some((c) => c.score >= 100)) break;
+    }
+
+    const ranked = [...candidateMap.values()].sort((a, b) => b.score - a.score);
+    for (const cand of ranked.slice(0, 4)) {
+      const lr = await fetchWithRetry(
+        `https://music.163.com/api/song/lyric?id=${cand.songObj.id}&lv=1&tv=1`,
+        { headers: { 'User-Agent': BROWSER_UA, Referer: 'https://music.163.com' } },
+        5000,
+        0,
+      );
+      if (!lr.ok) continue;
+      const lj: any = await lr.json();
+      const origLrc = String(lj?.lrc?.lyric ?? '');
+      const transLrc = String(lj?.tlyric?.lyric ?? '');
+      if (origLrc.trim()) {
+        return mergeBilingualLrc(origLrc, transLrc);
       }
     }
   } catch {
     // fallback to LrcLib
   }
 
-  // 2. Fallback: LrcLib
+  // 2. Fallback: LrcLib (strict title match check!)
   try {
-    const q = `${cleanedTitle} ${artist}`.trim();
+    const q = franchise ? `${song} ${franchise}` : song;
     const res = await fetchWithRetry(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {}, 5500, 0);
     if (!res.ok) return null;
     const list: any[] = await res.json();
     if (!Array.isArray(list) || list.length === 0) return null;
-    const synced = list.find((item) => typeof item.syncedLyrics === 'string' && item.syncedLyrics.trim());
+    const subTokens = buildSongSubTokens(song);
+    const matching = list.filter((item) => {
+      const tn = normLyricKey(item?.trackName ?? '');
+      return subTokens.some((tok) => tok.length >= 2 && (tn.includes(tok) || tok.includes(tn)));
+    });
+    const synced = matching.find((item) => typeof item.syncedLyrics === 'string' && item.syncedLyrics.trim());
     if (synced) return synced.syncedLyrics;
-    const plain = list.find((item) => typeof item.plainLyrics === 'string' && item.plainLyrics.trim());
+    const plain = matching.find((item) => typeof item.plainLyrics === 'string' && item.plainLyrics.trim());
     return plain ? plain.plainLyrics : null;
   } catch {
     return null;
