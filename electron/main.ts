@@ -709,6 +709,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('playlists:remove-track', (_e, playlistId: number, trackId: number) =>
     db.removeTrackFromMusicPlaylist(playlistId, trackId),
   );
+  ipcMain.handle('playlists:batch-remove-tracks', (_e, playlistId: number, trackIds: number[]) =>
+    db.batchRemoveTracksFromMusicPlaylist(playlistId, trackIds),
+  );
+  ipcMain.handle(
+    'playlists:batch-copy-tracks',
+    (_e, sourcePlaylistId: number, targetPlaylistId: number, trackIds: number[]) =>
+      db.batchCopyTracksToMusicPlaylist(sourcePlaylistId, targetPlaylistId, trackIds),
+  );
 
   // Content Sources
   ipcMain.handle('sources:list', () => db.listSources());

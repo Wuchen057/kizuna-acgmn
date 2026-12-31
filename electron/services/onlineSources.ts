@@ -572,6 +572,11 @@ export async function searchOnlineMusicTracks(keyword: string, sessdata = ''): P
         if (durSec < 40 || durSec > 1800) continue;
         const rawPic = String(item.pic ?? '');
         const fullPic = rawPic.startsWith('//') ? `https:${rawPic}` : rawPic;
+        const pubSec = Number(item.pubdate || item.senddate || 0);
+        const releaseDate =
+          Number.isFinite(pubSec) && pubSec > 946684800
+            ? new Date(pubSec * 1000).toISOString().slice(0, 10)
+            : '';
         results.push({
           id: `bili_${item.bvid}`,
           source: 'bilibili',
@@ -583,6 +588,7 @@ export async function searchOnlineMusicTracks(keyword: string, sessdata = ''): P
           bvid: String(item.bvid),
           durationSec: durSec,
           durationLabel: String(item.duration ?? '0:00'),
+          releaseDate,
         });
       }
     }
@@ -608,6 +614,7 @@ export async function searchOnlineMusicTracks(keyword: string, sessdata = ''): P
             previewUrl: String(r.previewUrl ?? ''),
             durationSec: 30,
             durationLabel: '0:30 试听',
+            releaseDate: typeof r.releaseDate === 'string' ? r.releaseDate.slice(0, 10) : '',
           });
         }
       }

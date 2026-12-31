@@ -312,6 +312,11 @@ export class KizunaDatabase {
     if (!epCols.some((c) => c.name === 'imdb_votes')) {
       this.execRaw('ALTER TABLE media_episodes ADD COLUMN imdb_votes INTEGER');
     }
+
+    const plTrackCols = this.queryAll<{ name: string }>('PRAGMA table_info(music_playlist_tracks)');
+    if (!plTrackCols.some((c) => c.name === 'release_date')) {
+      this.execRaw("ALTER TABLE music_playlist_tracks ADD COLUMN release_date TEXT DEFAULT ''");
+    }
   }
 
   private seedDefaultSources(): void {
@@ -1328,6 +1333,7 @@ export class KizunaDatabase {
       audioUrl: String(row.audio_url ?? ''),
       localPath: row.local_path ? String(row.local_path) : null,
       sourceLabel: String(row.source_label ?? ''),
+      releaseDate: String(row.release_date ?? ''),
       addedAt: String(row.added_at ?? ''),
     };
   }
@@ -1431,8 +1437,8 @@ export class KizunaDatabase {
       this.run(
         `INSERT INTO music_playlist_tracks (
           playlist_id, track_key, title, artist, album, cover_url,
-          duration_sec, source, bvid, audio_url, local_path, source_label, added_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          duration_sec, source, bvid, audio_url, local_path, source_label, release_date, added_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           playlistId,
           key,
@@ -1446,6 +1452,7 @@ export class KizunaDatabase {
           track.audioUrl ?? '',
           track.localPath ?? null,
           track.sourceLabel ?? '',
+          track.releaseDate?.trim() ?? '',
           now,
         ],
       );
@@ -1465,6 +1472,88 @@ export class KizunaDatabase {
     this.run('DELETE FROM music_playlist_tracks WHERE id = ? AND playlist_id = ?', [trackId, playlistId]);
     this.run('UPDATE music_playlists SET updated_at = ? WHERE id = ?', [new Date().toISOString(), playlistId]);
     this.persist();
+  }
+
+  batchRemoveTracksFromMusicPlaylist(playlistId: number, trackIds: number[]): number {
+    const cleanIds = [...new Set(trackIds.filter((id) => Number.isInteger(id) && id > 0))];
+    if (cleanIds.length === 0) return 0;
+    const now = new Date().toISOString();
+    this.execRaw('BEGIN TRANSACTION;');
+    try {
+      for (const tid of cleanIds) {
+        this.run('DELETE FROM music_playlist_tracks WHERE id = ? AND playlist_id = ?', [tid, playlistId]);
+      }
+      this.run('UPDATE music_playlists SET updated_at = ? WHERE id = ?', [now, playlistId]);
+      this.execRaw('COMMIT;');
+    } catch (err) {
+      this.execRaw('ROLLBACK;');
+      throw err;
+    }
+    this.persist();
+    return cleanIds.length;
+  }
+
+  batchCopyTracksToMusicPlaylist(
+    sourcePlaylistId: number,
+    targetPlaylistId: number,
+    trackIds: number[],
+  ): { addedCount: number } {
+    const cleanIds = [...new Set(trackIds.filter((id) => Number.isInteger(id) && id > 0))];
+    if (cleanIds.length === 0) return { addedCount: 0 };
+    const targetExists = this.queryOne<{ id: number }>('SELECT id FROM music_playlists WHERE id = ?', [targetPlaylistId]);
+    if (!targetExists) throw new Error('目标歌单不存在');
+
+    const sourceTracks = this.queryAll(
+      'SELECT * FROM music_playlist_tracks WHERE playlist_id = ?',
+      [sourcePlaylistId],
+    ).map((r) => this.mapPlaylistTrackRow(r));
+    const idSet = new Set(cleanIds);
+    const chosen = sourceTracks.filter((t) => idSet.has(t.id));
+
+    const now = new Date().toISOString();
+    let addedCount = 0;
+    this.execRaw('BEGIN TRANSACTION;');
+    try {
+      for (const t of chosen) {
+        const dup = this.queryOne<{ id: number }>(
+          'SELECT id FROM music_playlist_tracks WHERE playlist_id = ? AND track_key = ?',
+          [targetPlaylistId, t.trackKey],
+        );
+        if (dup) continue;
+        this.run(
+          `INSERT INTO music_playlist_tracks (
+            playlist_id, track_key, title, artist, album, cover_url,
+            duration_sec, source, bvid, audio_url, local_path, source_label, release_date, added_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            targetPlaylistId,
+            t.trackKey,
+            t.title,
+            t.artist,
+            t.album,
+            t.coverUrl,
+            t.durationSec,
+            t.source,
+            t.bvid,
+            t.audioUrl,
+            t.localPath,
+            t.sourceLabel,
+            t.releaseDate,
+            now,
+          ],
+        );
+        addedCount++;
+      }
+      if (addedCount > 0) {
+        this.run('UPDATE music_playlists SET updated_at = ? WHERE id = ?', [now, targetPlaylistId]);
+      }
+      this.execRaw('COMMIT;');
+    } catch (err) {
+      this.execRaw('ROLLBACK;');
+      throw err;
+    }
+    this.persist();
+    return { addedCount };
   }
 
   // ---------- Dashboard Stats ----------

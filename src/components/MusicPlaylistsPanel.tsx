@@ -1,7 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpDown,
   Check,
+  CheckSquare,
+  CopyPlus,
   Edit3,
   Heart,
   ListMusic,
@@ -11,6 +16,7 @@ import {
   Play,
   Plus,
   Search,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -35,6 +41,7 @@ export function playlistTrackToMusicTrack(t: MusicPlaylistTrack): MusicTrack {
     audioUrl: t.localPath ? window.kizuna.toMediaUrl(t.localPath) || t.audioUrl : t.audioUrl,
     bvid: t.bvid,
     localPath: t.localPath,
+    releaseDate: t.releaseDate,
     source: t.source,
   };
 }
@@ -52,6 +59,7 @@ export function onlineMusicToAddInput(m: OnlineMusicResult): AddPlaylistTrackInp
     audioUrl: m.previewUrl || '',
     localPath: null,
     sourceLabel: m.sourceLabel,
+    releaseDate: m.releaseDate ?? '',
   };
 }
 
@@ -68,6 +76,7 @@ export function musicTrackToAddInput(t: MusicTrack): AddPlaylistTrackInput {
     audioUrl: t.audioUrl,
     localPath: t.localPath ?? null,
     sourceLabel: t.source === 'local' ? '本地音频' : '在线曲库',
+    releaseDate: t.releaseDate ?? '',
   };
 }
 
@@ -269,6 +278,15 @@ export const MusicPlaylistsPanel: React.FC<MusicPlaylistsPanelProps> = ({ onPlay
   const [plSearchResults, setPlSearchResults] = useState<OnlineMusicResult[]>([]);
   const [addedKeysInPl, setAddedKeysInPl] = useState<Set<string>>(new Set());
 
+  // Playlist sorting & multi-select batch editing states
+  const [sortBy, setSortBy] = useState<'added' | 'release' | 'title' | 'artist' | 'duration'>('added');
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedTrackIds, setSelectedTrackIds] = useState<Set<number>>(new Set());
+  const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
+  const [batchCopyOpen, setBatchCopyOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
@@ -285,14 +303,140 @@ export const MusicPlaylistsPanel: React.FC<MusicPlaylistsPanelProps> = ({ onPlay
     setPlSearchQuery('');
     setPlSearchResults([]);
     setAddedKeysInPl(new Set((detail?.tracks ?? []).map((t) => t.trackKey)));
+    setBatchMode(false);
+    setSelectedTrackIds(new Set());
+    setLastSelectedIdx(null);
+    setBatchCopyOpen(false);
   }, []);
 
   useEffect(() => {
     refreshPlaylists();
   }, [refreshPlaylists]);
 
+  // Esc exits batch edit mode inside opened playlist
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        setBatchMode(false);
+        setSelectedTrackIds(new Set());
+        setLastSelectedIdx(null);
+        setBatchCopyOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [batchMode]);
+
+  const sortedTracks = useMemo(() => {
+    const list = [...(activePlaylist?.tracks ?? [])];
+    const mult = sortDir === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      if (sortBy === 'added') {
+        return a.addedAt.localeCompare(b.addedAt) * mult;
+      }
+      if (sortBy === 'release') {
+        const ra = a.releaseDate || '';
+        const rb = b.releaseDate || '';
+        if (!ra && !rb) return b.addedAt.localeCompare(a.addedAt);
+        if (!ra) return 1; // undated tracks always stay at the bottom
+        if (!rb) return -1;
+        return ra.localeCompare(rb) * mult;
+      }
+      if (sortBy === 'title') {
+        return a.title.localeCompare(b.title, 'zh-CN') * mult;
+      }
+      if (sortBy === 'artist') {
+        return (a.artist || '').localeCompare(b.artist || '', 'zh-CN') * mult;
+      }
+      if (sortBy === 'duration') {
+        return ((a.durationSec || 0) - (b.durationSec || 0)) * mult;
+      }
+      return 0;
+    });
+    return list;
+  }, [activePlaylist?.tracks, sortBy, sortDir]);
+
+  const handleToggleTrackSelection = (trackId: number, idx: number, shiftKey: boolean) => {
+    setSelectedTrackIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedIdx != null) {
+        const start = Math.min(lastSelectedIdx, idx);
+        const end = Math.max(lastSelectedIdx, idx);
+        for (let i = start; i <= end; i++) {
+          const t = sortedTracks[i];
+          if (t) next.add(t.id);
+        }
+      } else if (next.has(trackId)) {
+        next.delete(trackId);
+      } else {
+        next.add(trackId);
+      }
+      return next;
+    });
+    setLastSelectedIdx(idx);
+  };
+
+  const handleBatchPlaySelected = () => {
+    const chosen = sortedTracks.filter((t) => selectedTrackIds.has(t.id));
+    if (chosen.length === 0) return;
+    onPlayQueue(chosen.map(playlistTrackToMusicTrack), 0);
+    showToast(`开始播放已选中的 ${chosen.length} 首歌曲`);
+  };
+
+  const handleBatchCopyToPlaylist = async (targetPl: MusicPlaylistSummary) => {
+    if (!activePlaylist || selectedTrackIds.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const res = await window.kizuna.batchCopyTracksToMusicPlaylist(
+        activePlaylist.id,
+        targetPl.id,
+        Array.from(selectedTrackIds),
+      );
+      await refreshPlaylists();
+      setBatchCopyOpen(false);
+      showToast(
+        res.addedCount > 0
+          ? `已将 ${res.addedCount} 首歌曲复制到「${targetPl.name}」`
+          : `所选歌曲均已在「${targetPl.name}」中`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchRemoveSelected = async () => {
+    if (!activePlaylist || selectedTrackIds.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const removed = await window.kizuna.batchRemoveTracksFromMusicPlaylist(
+        activePlaylist.id,
+        Array.from(selectedTrackIds),
+      );
+      setSelectedTrackIds(new Set());
+      setLastSelectedIdx(null);
+      await Promise.all([refreshPlaylists(), openPlaylist(activePlaylist.id)]);
+      showToast(`已从「${activePlaylist.name}」批量移出 ${removed} 首歌曲`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const handlePlayEntirePlaylist = async (playlistId: number, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    if (activePlaylist && activePlaylist.id === playlistId) {
+      if (sortedTracks.length === 0) {
+        showToast('该歌单还没有歌曲，去搜歌添加吧！');
+        return;
+      }
+      onPlayQueue(sortedTracks.map(playlistTrackToMusicTrack), 0);
+      showToast(`开始播放歌单「${activePlaylist.name}」（共 ${sortedTracks.length} 首）`);
+      return;
+    }
     const detail = await window.kizuna.getMusicPlaylistDetail(playlistId);
     if (!detail || detail.tracks.length === 0) {
       showToast('该歌单还没有歌曲，点开歌单去搜歌添加吧！');
@@ -582,8 +726,175 @@ export const MusicPlaylistsPanel: React.FC<MusicPlaylistsPanelProps> = ({ onPlay
             )}
           </div>
 
+          {/* Sort Bar & Multi-Select Batch Edit Toolbar */}
+          {activePlaylist.tracks.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                {/* Sort Selector + Direction Toggle */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400 flex items-center gap-1 mr-1">
+                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />
+                    排序：
+                  </span>
+                  {(
+                    [
+                      { key: 'added', label: '按添加时间', defaultDir: 'desc' },
+                      { key: 'release', label: '按发布时间', defaultDir: 'desc' },
+                      { key: 'title', label: '按歌名', defaultDir: 'asc' },
+                      { key: 'artist', label: '按歌手', defaultDir: 'asc' },
+                      { key: 'duration', label: '按时长', defaultDir: 'desc' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = sortBy === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => {
+                          if (active) {
+                            setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                          } else {
+                            setSortBy(opt.key);
+                            setSortDir(opt.defaultDir);
+                          }
+                        }}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1 border cursor-pointer transition ${
+                          active
+                            ? 'bg-accent/25 border-accent/50 text-white'
+                            : 'bg-white/[0.04] hover:bg-white/10 border-white/[0.07] text-slate-300'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active &&
+                          (sortDir === 'desc' ? (
+                            <ArrowDown className="w-3 h-3 text-accent" />
+                          ) : (
+                            <ArrowUp className="w-3 h-3 text-accent" />
+                          ))}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Multi-Select Edit Toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !batchMode;
+                    setBatchMode(next);
+                    if (!next) {
+                      setSelectedTrackIds(new Set());
+                      setLastSelectedIdx(null);
+                      setBatchCopyOpen(false);
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition ${
+                    batchMode
+                      ? 'bg-accent text-white border-accent shadow-accent'
+                      : 'bg-white/[0.06] hover:bg-white/12 border-white/10 text-slate-200'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  {batchMode ? `退出多选 (已选 ${selectedTrackIds.size})` : '多选编辑'}
+                </button>
+              </div>
+
+              {/* Active Multi-Select Action Bar */}
+              {batchMode && (
+                <div className="p-3 rounded-2xl bg-accent/12 border border-accent/35 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-white font-semibold">
+                      已选 {selectedTrackIds.size} / {sortedTracks.length} 首
+                    </span>
+                    <span className="text-[11px] text-slate-400 hidden sm:inline">（支持按住 Shift 连选）</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedTrackIds.size === sortedTracks.length) {
+                          setSelectedTrackIds(new Set());
+                        } else {
+                          setSelectedTrackIds(new Set(sortedTracks.map((t) => t.id)));
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/18 text-slate-100 cursor-pointer transition"
+                    >
+                      {selectedTrackIds.size === sortedTracks.length ? '取消全选' : '全选本歌单'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={selectedTrackIds.size === 0 || batchBusy}
+                      onClick={handleBatchPlaySelected}
+                      className="px-3 py-1.5 rounded-xl bg-accent hover:brightness-110 disabled:opacity-40 text-white text-xs font-medium flex items-center gap-1 cursor-pointer transition"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      播放选中
+                    </button>
+
+                    {/* Batch Copy to Another Playlist Dropdown */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        disabled={selectedTrackIds.size === 0 || batchBusy}
+                        onClick={() => setBatchCopyOpen((v) => !v)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-40 border border-emerald-400/35 text-emerald-100 text-xs font-medium flex items-center gap-1 cursor-pointer transition"
+                      >
+                        <CopyPlus className="w-3.5 h-3.5" />
+                        复制到其他歌单
+                      </button>
+                      {batchCopyOpen && (
+                        <div className="absolute right-0 top-full mt-2 w-56 rounded-2xl bg-[#111524]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-2 z-50 space-y-1">
+                          <div className="px-2 py-1 text-[11px] font-semibold text-slate-300 border-b border-white/10">
+                            选择目标歌单
+                          </div>
+                          {playlists
+                            .filter((p) => p.id !== activePlaylist.id)
+                            .map((pl) => (
+                              <button
+                                key={pl.id}
+                                type="button"
+                                onClick={() => handleBatchCopyToPlaylist(pl)}
+                                className="w-full px-2.5 py-2 rounded-xl hover:bg-accent/25 text-left flex items-center justify-between text-xs text-slate-200 cursor-pointer transition"
+                              >
+                                <span className="flex items-center gap-1.5 truncate">
+                                  {pl.isDefault ? (
+                                    <Heart className="w-3.5 h-3.5 fill-rose-400 text-rose-400 shrink-0" />
+                                  ) : (
+                                    <ListMusic className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                                  )}
+                                  <span className="truncate">{pl.name}</span>
+                                </span>
+                                <span className="text-[10px] text-slate-400 shrink-0">{pl.trackCount}首</span>
+                              </button>
+                            ))}
+                          {playlists.filter((p) => p.id !== activePlaylist.id).length === 0 && (
+                            <div className="px-2 py-3 text-center text-[11px] text-slate-500">
+                              暂无其他歌单，请先返回新建歌单
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={selectedTrackIds.size === 0 || batchBusy}
+                      onClick={handleBatchRemoveSelected}
+                      className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 disabled:opacity-40 border border-rose-400/35 text-rose-200 text-xs font-medium flex items-center gap-1 cursor-pointer transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      批量移出 ({selectedTrackIds.size})
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Track List */}
-          {activePlaylist.tracks.length === 0 ? (
+          {sortedTracks.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-white/10 p-10 text-center text-xs text-slate-400 space-y-1.5">
               <div>这个歌单还是空的~</div>
               <div className="text-[11px] text-slate-500">
@@ -592,66 +903,101 @@ export const MusicPlaylistsPanel: React.FC<MusicPlaylistsPanelProps> = ({ onPlay
             </div>
           ) : (
             <div className="space-y-1.5">
-              {activePlaylist.tracks.map((track, idx) => (
-                <div
-                  key={track.id}
-                  onClick={() => onPlayQueue(activePlaylist.tracks.map(playlistTrackToMusicTrack), idx)}
-                  className="group p-3 rounded-2xl bg-white/[0.035] hover:bg-accent/15 border border-white/[0.05] hover:border-accent/35 flex items-center justify-between gap-3 cursor-pointer transition"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div className="w-6 text-center text-xs text-slate-500 group-hover:text-accent font-semibold tabular-nums shrink-0">
-                      {String(idx + 1).padStart(2, '0')}
-                    </div>
-                    <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-800 shrink-0 relative">
-                      {track.coverUrl ? (
-                        <img src={track.coverUrl} alt={track.title} className="w-full h-full object-cover" />
+              {sortedTracks.map((track, idx) => {
+                const isSelected = selectedTrackIds.has(track.id);
+                return (
+                  <div
+                    key={track.id}
+                    onClick={(e) => {
+                      if (batchMode) {
+                        handleToggleTrackSelection(track.id, idx, e.shiftKey);
+                      } else {
+                        onPlayQueue(sortedTracks.map(playlistTrackToMusicTrack), idx);
+                      }
+                    }}
+                    className={`group p-3 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer transition select-none ${
+                      batchMode && isSelected
+                        ? 'bg-accent/20 border-accent/60'
+                        : 'bg-white/[0.035] hover:bg-accent/15 border-white/[0.05] hover:border-accent/35'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {batchMode ? (
+                        <div className="w-6 flex items-center justify-center shrink-0">
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-accent" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-500 group-hover:text-slate-300" />
+                          )}
+                        </div>
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center">
-                          <Music2 className="w-4 h-4 text-slate-500" />
+                        <div className="w-6 text-center text-xs text-slate-500 group-hover:text-accent font-semibold tabular-nums shrink-0">
+                          {String(idx + 1).padStart(2, '0')}
                         </div>
                       )}
-                      <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
-                        <Play className="w-4 h-4 fill-white text-white" />
-                      </div>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium text-white truncate">{track.title}</div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-0.5">
-                        <span className="truncate">{track.artist || '未知艺术家'}</span>
-                        {track.sourceLabel && (
-                          <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
-                            {track.sourceLabel}
-                          </span>
+                      <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-800 shrink-0 relative">
+                        {track.coverUrl ? (
+                          <img src={track.coverUrl} alt={track.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center">
+                            <Music2 className="w-4 h-4 text-slate-500" />
+                          </div>
+                        )}
+                        {!batchMode && (
+                          <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                            <Play className="w-4 h-4 fill-white text-white" />
+                          </div>
                         )}
                       </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-white truncate">{track.title}</div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-0.5">
+                          <span className="truncate">{track.artist || '未知艺术家'}</span>
+                          {track.sourceLabel && (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                              {track.sourceLabel}
+                            </span>
+                          )}
+                          {track.releaseDate && (
+                            <span className="text-slate-500 tabular-nums">发布 {track.releaseDate}</span>
+                          )}
+                          {track.addedAt && (
+                            <span className="text-slate-500 tabular-nums">· 添加 {track.addedAt.slice(0, 10)}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      {track.durationSec > 0 && (
+                        <span className="text-xs text-slate-400 tabular-nums mr-1">
+                          {formatTime(track.durationSec)}
+                        </span>
+                      )}
+                      {!batchMode && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onPlayQueue(sortedTracks.map(playlistTrackToMusicTrack), idx)}
+                            className="px-3 py-1.5 rounded-lg bg-accent/25 hover:bg-accent text-white text-xs font-medium flex items-center gap-1 cursor-pointer transition"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            播放
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTrack(track.id)}
+                            title="移出本歌单"
+                            className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-rose-500/25 text-slate-400 hover:text-rose-200 cursor-pointer transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    {track.durationSec > 0 && (
-                      <span className="text-xs text-slate-400 tabular-nums mr-1">
-                        {formatTime(track.durationSec)}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onPlayQueue(activePlaylist.tracks.map(playlistTrackToMusicTrack), idx)}
-                      className="px-3 py-1.5 rounded-lg bg-accent/25 hover:bg-accent text-white text-xs font-medium flex items-center gap-1 cursor-pointer transition"
-                    >
-                      <Play className="w-3 h-3 fill-current" />
-                      播放
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveTrack(track.id)}
-                      title="移出本歌单"
-                      className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-rose-500/25 text-slate-400 hover:text-rose-200 cursor-pointer transition"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

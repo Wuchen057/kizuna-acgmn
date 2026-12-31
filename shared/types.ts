@@ -304,6 +304,7 @@ export interface MusicTrack {
   bvid?: string | null;
   localPath?: string | null;
   lrcText?: string | null;
+  releaseDate?: string;
   source: 'local' | 'online';
 }
 
@@ -319,6 +320,7 @@ export interface OnlineMusicResult {
   previewUrl?: string;
   durationSec: number;
   durationLabel: string;
+  releaseDate?: string;
 }
 
 export interface MusicPlaylistSummary {
@@ -346,6 +348,7 @@ export interface MusicPlaylistTrack {
   audioUrl: string;
   localPath: string | null;
   sourceLabel: string;
+  releaseDate: string;
   addedAt: string;
 }
 
@@ -365,6 +368,7 @@ export interface AddPlaylistTrackInput {
   audioUrl?: string;
   localPath?: string | null;
   sourceLabel?: string;
+  releaseDate?: string;
 }
 
 // ---------- Personalization & Annual Analytics ----------
@@ -728,6 +732,12 @@ export interface KizunaAPI {
     track: AddPlaylistTrackInput,
   ) => Promise<{ added: boolean; trackCount: number }>;
   removeTrackFromMusicPlaylist: (playlistId: number, trackId: number) => Promise<void>;
+  batchRemoveTracksFromMusicPlaylist: (playlistId: number, trackIds: number[]) => Promise<number>;
+  batchCopyTracksToMusicPlaylist: (
+    sourcePlaylistId: number,
+    targetPlaylistId: number,
+    trackIds: number[],
+  ) => Promise<{ addedCount: number }>;
 
   // Notes & Screenshots
   createNote: (input: CreateNoteInput) => Promise<MediaNote>;

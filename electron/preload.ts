@@ -86,6 +86,10 @@ const api: KizunaAPI = {
   addTrackToMusicPlaylist: (playlistId, track) => ipcRenderer.invoke('playlists:add-track', playlistId, track),
   removeTrackFromMusicPlaylist: (playlistId, trackId) =>
     ipcRenderer.invoke('playlists:remove-track', playlistId, trackId),
+  batchRemoveTracksFromMusicPlaylist: (playlistId, trackIds) =>
+    ipcRenderer.invoke('playlists:batch-remove-tracks', playlistId, trackIds),
+  batchCopyTracksToMusicPlaylist: (sourcePlaylistId, targetPlaylistId, trackIds) =>
+    ipcRenderer.invoke('playlists:batch-copy-tracks', sourcePlaylistId, targetPlaylistId, trackIds),
 
   // Notes & Screenshots
   createNote: (input) => ipcRenderer.invoke('note:create', input),
