@@ -186,6 +186,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 
   const [expanded, setExpanded] = useState(false);
   const [rightTab, setRightTab] = useState<'lyrics' | 'comments'>('lyrics');
+  const [showLyricOffsetPanel, setShowLyricOffsetPanel] = useState(false);
   const [vizMode, setVizMode] = useState<VisualizerMode>(() => {
     try {
       const saved = localStorage.getItem(VIZ_STORAGE_KEY) as VisualizerMode | null;
@@ -787,6 +788,7 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     const nowSec = audioRef.current?.currentTime ?? currentTimeRef.current;
     const nextOffset = Math.max(-60, Math.min(60, Math.round((nowSec - entryTime) * 10) / 10));
     setLyricOffsetSec(nextOffset);
+    setShowLyricOffsetPanel(true);
     const label = nextOffset > 0 ? `+${nextOffset.toFixed(1)}s` : `${nextOffset.toFixed(1)}s`;
     showQuickToast(`已即时对齐到此句（偏移 ${label}），满意后请点「保存」`);
   };
@@ -1272,7 +1274,20 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.05] border border-white/[0.08]">
                   <button
                     type="button"
-                    onClick={() => setRightTab('lyrics')}
+                    onClick={() => {
+                      if (rightTab === 'lyrics') {
+                        setShowLyricOffsetPanel((v) => !v);
+                      } else {
+                        setRightTab('lyrics');
+                      }
+                    }}
+                    title={
+                      rightTab === 'lyrics'
+                        ? showLyricOffsetPanel
+                          ? '再次点击收回歌词微调框'
+                          : '点击展开歌词实时微调框'
+                        : '切换到同步歌词'
+                    }
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition ${
                       rightTab === 'lyrics'
                         ? 'bg-accent text-white shadow'
@@ -1281,10 +1296,25 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                   >
                     <Music2 className="w-3.5 h-3.5" />
                     同步歌词
+                    {rightTab === 'lyrics' && Math.abs(lyricOffsetSec) >= 0.05 && (
+                      <span className="px-1.5 py-0.2 rounded bg-white/20 text-[10px] font-mono tabular-nums">
+                        {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
+                      </span>
+                    )}
+                    {rightTab === 'lyrics' && parsedLyrics.length > 0 && (
+                      showLyricOffsetPanel ? (
+                        <ChevronUp className="w-3.5 h-3.5 opacity-85" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 opacity-85" />
+                      )
+                    )}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setRightTab('comments')}
+                    onClick={() => {
+                      setRightTab('comments');
+                      setShowLyricOffsetPanel(false);
+                    }}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer transition ${
                       rightTab === 'comments'
                         ? 'bg-accent text-white shadow'
@@ -1351,8 +1381,8 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                     </form>
                   )}
 
-                  {/* Per-Track Lyrics Timing Offset Adjuster (Instant Preview Slider + Step Buttons + Save) */}
-                  {parsedLyrics.length > 0 && (
+                  {/* Per-Track Lyrics Timing Offset Adjuster (Expandable on clicking "同步歌词") */}
+                  {parsedLyrics.length > 0 && showLyricOffsetPanel && (
                     <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-white/[0.045] border border-white/[0.09] space-y-2 text-[11px]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-slate-300">
