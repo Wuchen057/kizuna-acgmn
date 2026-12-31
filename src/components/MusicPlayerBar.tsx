@@ -754,17 +754,38 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     const effectiveTime = currentTime - lyricOffsetSec;
     let idx = -1;
     for (let i = 0; i < parsedLyrics.length; i++) {
-      if (effectiveTime >= parsedLyrics[i].time - 0.15) idx = i;
+      if (effectiveTime >= parsedLyrics[i].time - 0.12) idx = i;
       else break;
     }
     return idx;
   }, [parsedLyrics, currentTime, lyricOffsetSec]);
+
+  // Fast 80ms clock sync while playing so lyric highlight reacts snappily (instead of HTML5 audio's sluggish 250ms timeupdate)
+  useEffect(() => {
+    if (!expanded || !playing) return;
+    const id = window.setInterval(() => {
+      const t = audioRef.current?.currentTime;
+      if (typeof t === 'number' && Number.isFinite(t)) {
+        setCurrentTime(t);
+        currentTimeRef.current = t;
+      }
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [expanded, playing]);
 
   const adjustLyricOffset = (delta: number) => {
     setLyricOffsetSec((prev) => {
       const next = delta === 0 ? 0 : Math.max(-60, Math.min(60, Math.round((prev + delta) * 10) / 10));
       return next;
     });
+  };
+
+  const alignLyricToCurrentTime = (entryTime: number) => {
+    const nowSec = audioRef.current?.currentTime ?? currentTimeRef.current;
+    const nextOffset = Math.max(-60, Math.min(60, Math.round((nowSec - entryTime) * 10) / 10));
+    setLyricOffsetSec(nextOffset);
+    const label = nextOffset > 0 ? `+${nextOffset.toFixed(1)}s` : `${nextOffset.toFixed(1)}s`;
+    showQuickToast(`已即时对齐到此句（偏移 ${label}），满意后请点「保存」`);
   };
 
   const handleSaveLyricOffset = () => {
@@ -776,13 +797,20 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     setTimeout(() => setPlaylistToast(null), 2800);
   };
 
+  // Immediately keep active lyric centered whenever activeLyricIdx OR lyricOffsetSec changes (including scrolling back to top when idx === -1!)
   useEffect(() => {
-    if (!expanded || activeLyricIdx < 0 || !lyricContainerRef.current) return;
-    const activeEl = lyricContainerRef.current.querySelector(`[data-lyric-idx="${activeLyricIdx}"]`);
-    if (activeEl) {
-      activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const container = lyricContainerRef.current;
+    if (!expanded || !container) return;
+    if (activeLyricIdx < 0) {
+      container.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
     }
-  }, [activeLyricIdx, expanded]);
+    const activeEl = container.querySelector(`[data-lyric-idx="${activeLyricIdx}"]`) as HTMLElement | null;
+    if (activeEl) {
+      const targetTop = Math.max(0, activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2);
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    }
+  }, [activeLyricIdx, lyricOffsetSec, expanded]);
 
   const showQuickToast = useCallback((msg: string) => {
     setPlaylistToast(msg);
@@ -1278,76 +1306,98 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 </form>
               )}
 
-              {/* Per-Track Lyrics Timing Offset Adjuster + Save */}
+              {/* Per-Track Lyrics Timing Offset Adjuster (Instant Preview Slider + Step Buttons + Save) */}
               {parsedLyrics.length > 0 && (
-                <div className="mb-3 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-1.5 text-slate-300">
-                    <span className="font-medium">歌词进度微调</span>
-                    <span className="text-[10px] text-slate-500 hidden sm:inline">（快了点 + 延后 · 慢了点 - 提前）</span>
+                <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-white/[0.045] border border-white/[0.09] space-y-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-slate-300">
+                      <span className="font-semibold text-white">歌词实时微调</span>
+                      <span className="text-[10px] text-slate-400">
+                        当前定位 <b className="text-sky-300 tabular-nums">{formatTime(Math.max(0, currentTime - lyricOffsetSec))}</b>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {[-5, -1, -0.5].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => adjustLyricOffset(d)}
+                          title="歌词提前显示"
+                          className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/18 text-slate-200 font-medium tabular-nums cursor-pointer transition"
+                        >
+                          {d}s
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => adjustLyricOffset(0)}
+                        title="点击重置为 0.0s"
+                        className={`px-2.5 py-1 rounded-lg font-bold tabular-nums cursor-pointer transition min-w-[54px] text-center ${
+                          Math.abs(lyricOffsetSec) >= 0.05
+                            ? 'bg-sky-500/20 border border-sky-400/40 text-sky-200'
+                            : 'bg-black/35 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
+                      </button>
+                      {[0.5, 1, 5].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => adjustLyricOffset(d)}
+                          title="歌词延后显示"
+                          className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/18 text-slate-200 font-medium tabular-nums cursor-pointer transition"
+                        >
+                          +{d}s
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={handleSaveLyricOffset}
+                        className={`ml-1 px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1 cursor-pointer transition ${
+                          Math.abs(lyricOffsetSec - savedLyricOffsetSec) >= 0.05
+                            ? 'bg-accent hover:brightness-110 text-white shadow-accent'
+                            : 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/30'
+                        }`}
+                      >
+                        {Math.abs(lyricOffsetSec - savedLyricOffsetSec) < 0.05 ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            已保存
+                          </>
+                        ) : (
+                          <>
+                            <Save className="w-3 h-3" />
+                            保存
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    {[-2, -0.5].map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => adjustLyricOffset(d)}
-                        title="歌词提前显示"
-                        className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/16 text-slate-200 font-medium tabular-nums cursor-pointer transition"
-                      >
-                        {d}s
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => adjustLyricOffset(0)}
-                      title="点击重置为 0.0s"
-                      className={`px-2.5 py-1 rounded-lg font-bold tabular-nums cursor-pointer transition min-w-[54px] text-center ${
-                        Math.abs(lyricOffsetSec) >= 0.05
-                          ? 'bg-sky-500/20 border border-sky-400/40 text-sky-200'
-                          : 'bg-black/35 text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {lyricOffsetSec > 0 ? `+${lyricOffsetSec.toFixed(1)}s` : `${lyricOffsetSec.toFixed(1)}s`}
-                    </button>
-                    {[0.5, 2].map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => adjustLyricOffset(d)}
-                        title="歌词延后显示"
-                        className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/16 text-slate-200 font-medium tabular-nums cursor-pointer transition"
-                      >
-                        +{d}s
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={handleSaveLyricOffset}
-                      className={`ml-1 px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1 cursor-pointer transition ${
-                        Math.abs(lyricOffsetSec - savedLyricOffsetSec) >= 0.05
-                          ? 'bg-accent hover:brightness-110 text-white shadow-accent'
-                          : 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/30'
-                      }`}
-                    >
-                      {Math.abs(lyricOffsetSec - savedLyricOffsetSec) < 0.05 ? (
-                        <>
-                          <Check className="w-3 h-3" />
-                          已保存
-                        </>
-                      ) : (
-                        <>
-                          <Save className="w-3 h-3" />
-                          保存
-                        </>
-                      )}
-                    </button>
+
+                  {/* Direct drag slider for instant real-time scrubbing of lyrics position */}
+                  <div className="flex items-center gap-2.5 text-[10px] text-slate-400">
+                    <span className="shrink-0">提前 -45s</span>
+                    <input
+                      type="range"
+                      min={-45}
+                      max={45}
+                      step={0.5}
+                      value={Math.max(-45, Math.min(45, lyricOffsetSec))}
+                      onChange={(e) => setLyricOffsetSec(Number(e.target.value))}
+                      className="flex-1 accent-sky-400 h-1 cursor-pointer"
+                    />
+                    <span className="shrink-0">延后 +45s</span>
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    💡 懒人技巧：听到某句正在唱时，直接把鼠标移到那句歌词右侧点「对齐到此句」，一步精准同步！
                   </div>
                 </div>
               )}
 
               <div
                 ref={lyricContainerRef}
-                className="flex-1 overflow-y-auto pr-3 space-y-5 py-16 mask-gradient"
+                className="relative flex-1 overflow-y-auto pr-3 space-y-5 py-16 mask-gradient"
               >
                 {parsedLyrics.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-slate-500 text-sm space-y-2">
@@ -1357,29 +1407,48 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 ) : (
                   parsedLyrics.map((entry, idx) => {
                     const active = idx === activeLyricIdx;
+                    const displaySec = Math.max(0, entry.time + lyricOffsetSec);
                     return (
-                      <button
+                      <div
                         key={`${entry.time}_${idx}`}
                         data-lyric-idx={idx}
-                        onClick={() => handleSeek(Math.max(0, entry.time + lyricOffsetSec), true)}
-                        className={`block w-full text-left transition-all duration-300 cursor-pointer ${
-                          active
-                            ? 'text-white scale-[1.02] origin-left'
-                            : 'text-slate-400/60 hover:text-slate-200'
+                        className={`group flex items-start justify-between gap-3 transition-all duration-200 ${
+                          active ? 'text-white' : 'text-slate-400/60 hover:text-slate-200'
                         }`}
                       >
-                        <div className={active ? 'text-xl font-bold leading-snug' : 'text-base leading-snug'}>
-                          {entry.lines[0]}
-                        </div>
-                        {entry.lines.slice(1).map((sub, sIdx) => (
-                          <div
-                            key={sIdx}
-                            className={active ? 'text-sm text-accent mt-1' : 'text-xs text-slate-500 mt-0.5'}
-                          >
-                            {sub}
+                        <button
+                          type="button"
+                          onClick={() => handleSeek(displaySec, true)}
+                          className={`flex-1 min-w-0 text-left cursor-pointer transition-transform duration-200 ${
+                            active ? 'scale-[1.02] origin-left' : ''
+                          }`}
+                        >
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-[10px] font-mono text-slate-500 tabular-nums shrink-0">
+                              {formatTime(displaySec)}
+                            </span>
+                            <div className={active ? 'text-xl font-bold leading-snug' : 'text-base leading-snug'}>
+                              {entry.lines[0]}
+                            </div>
                           </div>
-                        ))}
-                      </button>
+                          {entry.lines.slice(1).map((sub, sIdx) => (
+                            <div
+                              key={sIdx}
+                              className={active ? 'text-sm text-accent mt-1 pl-10' : 'text-xs text-slate-500 mt-0.5 pl-10'}
+                            >
+                              {sub}
+                            </div>
+                          ))}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => alignLyricToCurrentTime(entry.time)}
+                          title="把当前歌曲时间对齐到这一句歌词"
+                          className="opacity-0 group-hover:opacity-100 shrink-0 mt-1 px-2 py-0.5 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-[10px] text-sky-200 cursor-pointer transition"
+                        >
+                          对齐到此句
+                        </button>
+                      </div>
                     );
                   })
                 )}
