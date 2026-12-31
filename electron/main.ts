@@ -960,7 +960,13 @@ app.whenReady().then(async () => {
       const headers = { ...details.requestHeaders };
       const reqUrl = details.url;
       if (!reqUrl.startsWith('http://localhost') && !reqUrl.startsWith('http://127.0.0.1')) {
-        if (reqUrl.includes('bilivideo.com') || reqUrl.includes('akamaized.net') || reqUrl.includes('hdslb.com')) {
+        if (
+          reqUrl.includes('bilivideo.com') ||
+          reqUrl.includes('bilivideo.cn') ||
+          reqUrl.includes('akamaized.net') ||
+          reqUrl.includes('hdslb.com') ||
+          reqUrl.includes('szbdyd.com')
+        ) {
           headers.Referer = 'https://www.bilibili.com/';
           headers['User-Agent'] =
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -987,11 +993,25 @@ app.whenReady().then(async () => {
     },
   );
 
-  // Ensure CORS headers allow Web Audio API spectrum visualizer on direct Bilibili streams
+  // Ensure CORS headers allow Web Audio API spectrum visualizer on all Bilibili / CDN / iTunes audio mirrors
   session.defaultSession.webRequest.onHeadersReceived(
-    { urls: ['https://*.bilivideo.com/*', 'https://*.akamaized.net/*'] },
+    {
+      urls: [
+        'https://*.bilivideo.com/*',
+        'https://*.bilivideo.cn/*',
+        'https://*.akamaized.net/*',
+        'https://*.szbdyd.com/*',
+        'https://*.hdslb.com/*',
+        'https://*.mzstatic.com/*',
+      ],
+    },
     (details, callback) => {
       const responseHeaders = { ...(details.responseHeaders ?? {}) };
+      for (const key of Object.keys(responseHeaders)) {
+        if (key.toLowerCase() === 'access-control-allow-origin') {
+          delete responseHeaders[key];
+        }
+      }
       responseHeaders['Access-Control-Allow-Origin'] = ['*'];
       callback({ responseHeaders });
     },

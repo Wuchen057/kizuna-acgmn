@@ -75,6 +75,49 @@ function parseLrc(raw: string | null | undefined): ParsedLyricLine[] {
     .map((text, idx) => ({ time: idx * 4, lines: [text] }));
 }
 
+type VisualizerMode = 'mirror' | 'ring' | 'wave' | 'led';
+
+const VISUALIZER_MODES: Array<{ id: VisualizerMode; label: string }> = [
+  { id: 'mirror', label: '对称律动柱' },
+  { id: 'ring', label: '黑胶光环' },
+  { id: 'wave', label: '流体声浪' },
+  { id: 'led', label: '赛博电平' },
+];
+
+const VIZ_STORAGE_KEY = 'kizuna_music_viz_mode_v1';
+
+/**
+ * Logarithmic perceptual band mapper: spreads bass, vocals, and treble evenly across N bars
+ * with mild high-frequency lift + power-curve contrast so beats pop dynamically!
+ */
+function sampleLogBands(freqData: Uint8Array, bandCount: number): number[] {
+  const minBin = 1;
+  const maxBin = Math.min(freqData.length - 1, 185);
+  const out = new Array<number>(bandCount);
+
+  for (let i = 0; i < bandCount; i++) {
+    const f0 = i / bandCount;
+    const f1 = (i + 1) / bandCount;
+    const start = Math.floor(minBin * Math.pow(maxBin / minBin, f0));
+    const end = Math.max(start + 1, Math.floor(minBin * Math.pow(maxBin / minBin, f1)));
+
+    let peak = 0;
+    let sum = 0;
+    let count = 0;
+    for (let b = start; b < end && b < freqData.length; b++) {
+      const v = freqData[b] / 255;
+      sum += v;
+      if (v > peak) peak = v;
+      count++;
+    }
+    const avg = count > 0 ? sum / count : 0;
+    // Blend peak & average for crisp transients, lift upper bands gently to counter pink-noise rolloff
+    const lifted = (peak * 0.65 + avg * 0.35) * (0.92 + f0 * 0.42);
+    out[i] = Math.min(1, Math.pow(Math.max(0, lifted), 1.28));
+  }
+  return out;
+}
+
 export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
   queue,
   currentIndex,
@@ -84,12 +127,22 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ringCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const lyricContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [expanded, setExpanded] = useState(false);
+  const [vizMode, setVizMode] = useState<VisualizerMode>(() => {
+    try {
+      const saved = localStorage.getItem(VIZ_STORAGE_KEY) as VisualizerMode | null;
+      if (saved && VISUALIZER_MODES.some((m) => m.id === saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'mirror';
+  });
   const [showQueue, setShowQueue] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -211,18 +264,29 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
     }
   };
 
-  // Web Audio API frequency visualizer when expanded
+  const handleChangeVizMode = (mode: VisualizerMode) => {
+    setVizMode(mode);
+    try {
+      localStorage.setItem(VIZ_STORAGE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Multi-Mode Real-Time Web Audio Visualizer (Logarithmic FFT + Time-Domain Wave + 360° Vinyl Ring)
   useEffect(() => {
     if (!expanded) return;
     const audio = audioRef.current;
-    const canvas = spectrumCanvasRef.current;
-    if (!audio || !canvas) return;
+    if (!audio) return;
 
     try {
       if (!audioCtxRef.current) {
         const ctx = new AudioContext();
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 128;
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.72;
+        analyser.minDecibels = -88;
+        analyser.maxDecibels = -18;
         const src = ctx.createMediaElementSource(audio);
         src.connect(analyser);
         analyser.connect(ctx.destination);
@@ -234,56 +298,309 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
         audioCtxRef.current.resume().catch(() => {});
       }
     } catch {
-      // Fallback gracefully if CORS prevents WebAudio tap
+      // Fallback gracefully if AudioContext unavailable
     }
 
     const analyser = analyserRef.current;
     const freqData = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
+    const timeData = analyser ? new Uint8Array(analyser.fftSize) : null;
+
+    const MAX_BARS = 72;
+    const smoothVals = new Float32Array(MAX_BARS);
+    const peakVals = new Float32Array(MAX_BARS);
+    const peakDropVel = new Float32Array(MAX_BARS);
+    let smoothBass = 0;
     let rafId = 0;
 
     const draw = () => {
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const w = canvas.width;
-        const h = canvas.height;
-        ctx.clearRect(0, 0, w, h);
+      const accentR = Number(getComputedStyle(document.documentElement).getPropertyValue('--accent-r') || 99);
+      const accentG = Number(getComputedStyle(document.documentElement).getPropertyValue('--accent-g') || 102);
+      const accentB = Number(getComputedStyle(document.documentElement).getPropertyValue('--accent-b') || 241);
 
-        const bars = 36;
-        const gap = 4;
-        const barW = (w - gap * (bars - 1)) / bars;
-        if (analyser && freqData && playing) {
-          analyser.getByteFrequencyData(freqData);
-        }
-
-        const accentR = getComputedStyle(document.documentElement).getPropertyValue('--accent-r') || '99';
-        const accentG = getComputedStyle(document.documentElement).getPropertyValue('--accent-g') || '102';
-        const accentB = getComputedStyle(document.documentElement).getPropertyValue('--accent-b') || '241';
-
-        for (let i = 0; i < bars; i++) {
-          let val = 0.08;
-          if (playing && freqData) {
-            const raw = freqData[Math.floor((i / bars) * freqData.length * 0.7)] / 255;
-            val = Math.max(0.08, raw);
-          } else if (playing) {
-            val = 0.15 + Math.abs(Math.sin(performance.now() / 240 + i * 0.4)) * 0.55;
+      let hasLiveSignal = false;
+      if (analyser && freqData && timeData && playing) {
+        analyser.getByteFrequencyData(freqData);
+        analyser.getByteTimeDomainData(timeData);
+        for (let k = 0; k < 48; k++) {
+          if (freqData[k] > 2) {
+            hasLiveSignal = true;
+            break;
           }
-          const barH = Math.max(4, val * h);
-          const x = i * (barW + gap);
-          const grad = ctx.createLinearGradient(0, h - barH, 0, h);
-          grad.addColorStop(0, `rgba(${accentR}, ${accentG}, ${accentB}, 0.95)`);
-          grad.addColorStop(1, `rgba(${accentR}, ${accentG}, ${accentB}, 0.2)`);
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.roundRect(x, h - barH, barW, barH, 3);
-          ctx.fill();
         }
       }
+
+      let rawBass = 0;
+      if (hasLiveSignal && freqData) {
+        rawBass = (freqData[1] + freqData[2] + freqData[3] + freqData[4] + freqData[5]) / (5 * 255);
+      }
+      smoothBass += (rawBass - smoothBass) * (rawBass > smoothBass ? 0.45 : 0.14);
+
+      const ringCanvas = ringCanvasRef.current;
+      if (ringCanvas && vizMode !== 'ring') {
+        const rctx = ringCanvas.getContext('2d');
+        rctx?.clearRect(0, 0, ringCanvas.width, ringCanvas.height);
+      }
+
+      const barCanvas = spectrumCanvasRef.current;
+
+      // ---------- MODE 1: SYMMETRIC MIRROR BARS + FALLING PEAK CAPS ----------
+      if (vizMode === 'mirror' && barCanvas) {
+        const ctx = barCanvas.getContext('2d');
+        if (ctx) {
+          const w = barCanvas.width;
+          const h = barCanvas.height;
+          ctx.clearRect(0, 0, w, h);
+
+          const halfCount = 20;
+          const totalBars = halfCount * 2;
+          const gap = 3;
+          const barW = (w - gap * (totalBars - 1)) / totalBars;
+          const bands = hasLiveSignal && freqData ? sampleLogBands(freqData, halfCount) : null;
+          const nowSec = performance.now() / 1000;
+
+          for (let k = 0; k < halfCount; k++) {
+            const target = bands
+              ? bands[k]
+              : playing
+                ? 0.12 +
+                  Math.abs(Math.sin(nowSec * 3.1 + k * 0.45) * Math.cos(nowSec * 1.7 - k * 0.22)) *
+                    (0.58 - k * 0.015)
+                : 0.04;
+
+            const rate = target > smoothVals[k] ? 0.52 : 0.16;
+            smoothVals[k] += (target - smoothVals[k]) * rate;
+
+            if (smoothVals[k] >= peakVals[k]) {
+              peakVals[k] = smoothVals[k];
+              peakDropVel[k] = 0;
+            } else {
+              peakDropVel[k] += 0.0018;
+              peakVals[k] = Math.max(smoothVals[k], peakVals[k] - peakDropVel[k]);
+            }
+
+            const barH = Math.max(3, smoothVals[k] * (h - 10));
+            const peakY = Math.max(3, h - Math.max(5, peakVals[k] * (h - 10)) - 4);
+            const leftIdx = halfCount - 1 - k;
+            const rightIdx = halfCount + k;
+
+            for (const idx of [leftIdx, rightIdx]) {
+              const x = idx * (barW + gap);
+              const grad = ctx.createLinearGradient(0, h - barH, 0, h);
+              grad.addColorStop(0, `rgba(125, 211, 252, ${0.75 + smoothVals[k] * 0.25})`);
+              grad.addColorStop(0.45, `rgba(${accentR}, ${accentG}, ${accentB}, 0.92)`);
+              grad.addColorStop(1, `rgba(${accentR}, ${accentG}, ${accentB}, 0.18)`);
+              ctx.fillStyle = grad;
+              ctx.beginPath();
+              ctx.roundRect(x, h - barH, barW, barH, 2.5);
+              ctx.fill();
+
+              ctx.fillStyle = `rgba(224, 242, 254, ${playing ? 0.92 : 0.25})`;
+              ctx.beginPath();
+              ctx.roundRect(x, peakY, barW, 2.5, 1.5);
+              ctx.fill();
+            }
+          }
+        }
+      }
+
+      // ---------- MODE 2: 360° RADIAL VINYL HALO RING ----------
+      if (vizMode === 'ring' && ringCanvas) {
+        const ctx = ringCanvas.getContext('2d');
+        if (ctx) {
+          const w = ringCanvas.width;
+          const h = ringCanvas.height;
+          ctx.clearRect(0, 0, w, h);
+
+          const cx = w / 2;
+          const cy = h / 2;
+          const innerR = w * 0.375;
+          const maxRay = w * 0.115;
+          const rays = 72;
+          const halfRays = rays / 2;
+          const bands = hasLiveSignal && freqData ? sampleLogBands(freqData, halfRays) : null;
+          const nowSec = performance.now() / 1000;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, innerR + smoothBass * 8, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${accentR}, ${accentG}, ${accentB}, ${0.22 + smoothBass * 0.45})`;
+          ctx.lineWidth = 2 + smoothBass * 3;
+          ctx.stroke();
+          ctx.restore();
+
+          for (let i = 0; i < rays; i++) {
+            const bandIdx = i < halfRays ? i : rays - 1 - i;
+            const target = bands
+              ? bands[bandIdx]
+              : playing
+                ? 0.1 + Math.abs(Math.sin(nowSec * 2.8 + bandIdx * 0.3)) * 0.45
+                : 0.04;
+            const rate = target > smoothVals[i] ? 0.5 : 0.16;
+            smoothVals[i] += (target - smoothVals[i]) * rate;
+
+            const angle = (i / rays) * Math.PI * 2 - Math.PI / 2;
+            const rayLen = 4 + smoothVals[i] * maxRay;
+            const x1 = cx + Math.cos(angle) * innerR;
+            const y1 = cy + Math.sin(angle) * innerR;
+            const x2 = cx + Math.cos(angle) * (innerR + rayLen);
+            const y2 = cy + Math.sin(angle) * (innerR + rayLen);
+
+            const grad = ctx.createLinearGradient(x1, y1, x2, y2);
+            grad.addColorStop(0, `rgba(${accentR}, ${accentG}, ${accentB}, 0.55)`);
+            grad.addColorStop(1, `rgba(125, 211, 252, ${0.65 + smoothVals[i] * 0.35})`);
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // ---------- MODE 3: FLUID LAYERED WAVEFORM RIBBON ----------
+      if (vizMode === 'wave' && barCanvas) {
+        const ctx = barCanvas.getContext('2d');
+        if (ctx) {
+          const w = barCanvas.width;
+          const h = barCanvas.height;
+          ctx.clearRect(0, 0, w, h);
+
+          const midY = h * 0.54;
+          const nowSec = performance.now() / 1000;
+          const pts = 64;
+
+          const drawWaveLayer = (
+            phaseShift: number,
+            ampScale: number,
+            strokeColor: string,
+            fillAlpha: number,
+            lineW: number,
+          ) => {
+            const xs: number[] = [];
+            const ys: number[] = [];
+            for (let i = 0; i <= pts; i++) {
+              const t = i / pts;
+              const env = Math.sin(t * Math.PI);
+              let sample = 0;
+              if (hasLiveSignal && timeData) {
+                const idx = Math.min(timeData.length - 1, Math.floor(t * timeData.length));
+                sample = ((timeData[idx] - 128) / 128) * 1.45;
+              } else if (playing) {
+                sample =
+                  Math.sin(t * 10 + nowSec * 4.2 + phaseShift) * 0.35 +
+                  Math.sin(t * 22 - nowSec * 2.7 + phaseShift) * 0.18;
+              }
+              const offsetWave =
+                phaseShift === 0
+                  ? sample
+                  : sample * 0.72 + Math.sin(t * 8 + nowSec * 3 + phaseShift) * 0.12 * smoothBass;
+              xs.push(t * w);
+              ys.push(midY + offsetWave * env * (h * 0.44) * ampScale);
+            }
+
+            ctx.beginPath();
+            ctx.moveTo(xs[0], ys[0]);
+            for (let i = 1; i < xs.length - 1; i++) {
+              const mx = (xs[i] + xs[i + 1]) / 2;
+              const my = (ys[i] + ys[i + 1]) / 2;
+              ctx.quadraticCurveTo(xs[i], ys[i], mx, my);
+            }
+            ctx.lineTo(xs[xs.length - 1], ys[ys.length - 1]);
+
+            ctx.strokeStyle = strokeColor;
+            ctx.lineWidth = lineW;
+            ctx.stroke();
+
+            if (fillAlpha > 0) {
+              ctx.lineTo(w, h);
+              ctx.lineTo(0, h);
+              ctx.closePath();
+              const fg = ctx.createLinearGradient(0, midY - h * 0.35, 0, h);
+              fg.addColorStop(0, `rgba(${accentR}, ${accentG}, ${accentB}, ${fillAlpha})`);
+              fg.addColorStop(1, `rgba(${accentR}, ${accentG}, ${accentB}, 0)`);
+              ctx.fillStyle = fg;
+              ctx.fill();
+            }
+          };
+
+          drawWaveLayer(1.6, 0.75, `rgba(125, 211, 252, 0.35)`, 0, 1.5);
+          drawWaveLayer(0.8, 0.9, `rgba(${accentR}, ${accentG}, ${accentB}, 0.55)`, 0.16, 2);
+          drawWaveLayer(0, 1.08, `rgba(224, 242, 254, 0.92)`, 0.12, 2.4);
+        }
+      }
+
+      // ---------- MODE 4: CYBERPUNK SEGMENTED LED VU METER ----------
+      if (vizMode === 'led' && barCanvas) {
+        const ctx = barCanvas.getContext('2d');
+        if (ctx) {
+          const w = barCanvas.width;
+          const h = barCanvas.height;
+          ctx.clearRect(0, 0, w, h);
+
+          const cols = 28;
+          const rows = 11;
+          const colGap = 3;
+          const rowGap = 2.5;
+          const colW = (w - colGap * (cols - 1)) / cols;
+          const segH = (h - rowGap * (rows - 1)) / rows;
+          const bands = hasLiveSignal && freqData ? sampleLogBands(freqData, cols) : null;
+          const nowSec = performance.now() / 1000;
+
+          for (let c = 0; c < cols; c++) {
+            const target = bands
+              ? bands[c]
+              : playing
+                ? 0.12 + Math.abs(Math.sin(nowSec * 3.4 + c * 0.38)) * 0.55
+                : 0.04;
+            const rate = target > smoothVals[c] ? 0.55 : 0.18;
+            smoothVals[c] += (target - smoothVals[c]) * rate;
+
+            if (smoothVals[c] >= peakVals[c]) {
+              peakVals[c] = smoothVals[c];
+              peakDropVel[c] = 0;
+            } else {
+              peakDropVel[c] += 0.0022;
+              peakVals[c] = Math.max(smoothVals[c], peakVals[c] - peakDropVel[c]);
+            }
+
+            const litRows = Math.max(1, Math.round(smoothVals[c] * rows));
+            const peakRow = Math.min(rows - 1, Math.floor(peakVals[c] * rows));
+            const x = c * (colW + colGap);
+
+            for (let r = 0; r < rows; r++) {
+              const y = h - (r + 1) * segH - r * rowGap;
+              const isLit = r < litRows;
+              const isPeak = playing && r === peakRow && peakRow >= litRows;
+
+              if (isLit || isPeak) {
+                const ratio = r / (rows - 1);
+                if (ratio >= 0.8) {
+                  ctx.fillStyle = isPeak ? 'rgba(251, 113, 133, 0.98)' : 'rgba(251, 191, 36, 0.95)';
+                } else if (ratio >= 0.45) {
+                  ctx.fillStyle = 'rgba(56, 189, 248, 0.92)';
+                } else {
+                  ctx.fillStyle = `rgba(${accentR}, ${accentG}, ${accentB}, 0.92)`;
+                }
+              } else {
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
+              }
+
+              ctx.beginPath();
+              ctx.roundRect(x, y, colW, segH, 1.5);
+              ctx.fill();
+            }
+          }
+        }
+      }
+
       rafId = requestAnimationFrame(draw);
     };
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [expanded, playing]);
+  }, [expanded, playing, vizMode]);
 
   const parsedLyrics = useMemo(() => parseLrc(lrcText), [lrcText]);
   const activeLyricIdx = useMemo(() => {
@@ -404,17 +721,26 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
 
           {/* Center: Rotating Vinyl + Spectrum + Bilingual Synced Lyrics */}
           <div className="relative z-10 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-8 px-10 py-8 min-h-0 max-w-6xl mx-auto w-full items-center">
-            {/* Left: Vinyl Disc + Spectrum */}
-            <div className="lg:col-span-5 flex flex-col items-center justify-center space-y-6">
-              <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
+            {/* Left: Vinyl Disc (+ 360° Radial Ring Canvas) & Multi-Mode Spectrum */}
+            <div className="lg:col-span-5 flex flex-col items-center justify-center space-y-5">
+              <div className="relative w-72 h-72 sm:w-80 sm:h-80 flex items-center justify-center">
+                {/* 360° Radial Spectrum Halo Canvas (visible in 'ring' mode) */}
+                <canvas
+                  ref={ringCanvasRef}
+                  width={340}
+                  height={340}
+                  className={`absolute inset-0 w-full h-full pointer-events-none transition-opacity duration-300 ${
+                    vizMode === 'ring' ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
                 <div
-                  className="absolute inset-0 rounded-full bg-gradient-to-tr from-zinc-950 via-zinc-800 to-zinc-950 border-4 border-white/10 shadow-2xl flex items-center justify-center"
+                  className="relative w-56 h-56 sm:w-64 sm:h-64 rounded-full bg-gradient-to-tr from-zinc-950 via-zinc-800 to-zinc-950 border-4 border-white/10 shadow-2xl flex items-center justify-center"
                   style={{
                     animation: 'spin 18s linear infinite',
                     animationPlayState: playing ? 'running' : 'paused',
                   }}
                 >
-                  <div className="w-44 h-44 sm:w-48 sm:h-48 rounded-full overflow-hidden border-4 border-black/70 shadow-inner">
+                  <div className="w-40 h-40 sm:w-44 sm:h-44 rounded-full overflow-hidden border-4 border-black/70 shadow-inner">
                     {track.coverUrl ? (
                       <img src={track.coverUrl} alt={track.title} className="w-full h-full object-cover" />
                     ) : (
@@ -432,8 +758,33 @@ export const MusicPlayerBar: React.FC<MusicPlayerBarProps> = ({
                 {track.album && <p className="text-xs text-slate-500">{track.album}</p>}
               </div>
 
-              {/* Live Audio Frequency Visualizer */}
-              <canvas ref={spectrumCanvasRef} width={320} height={64} className="w-80 h-16 opacity-90" />
+              {/* Multi-Mode Live Audio Frequency / Waveform Visualizer */}
+              <div className="w-full max-w-[360px] flex flex-col items-center gap-2.5">
+                {vizMode !== 'ring' && (
+                  <canvas
+                    ref={spectrumCanvasRef}
+                    width={360}
+                    height={76}
+                    className="w-full h-[76px] opacity-95"
+                  />
+                )}
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.05] border border-white/[0.08]">
+                  {VISUALIZER_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleChangeVizMode(m.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                        vizMode === m.id
+                          ? 'bg-accent text-white shadow'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Right: Bilingual Synced Lyrics */}
