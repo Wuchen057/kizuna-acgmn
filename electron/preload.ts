@@ -134,6 +134,19 @@ const api: KizunaAPI = {
     return `kizuna-media://thumb?path=${encodeURIComponent(localPath)}&w=${width}`;
   },
 
+  // App Auto-Updater
+  getUpdateState: () => ipcRenderer.invoke('updater:get-state'),
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('updater:download'),
+  cancelUpdateDownload: () => ipcRenderer.invoke('updater:cancel'),
+  installDownloadedUpdate: () => ipcRenderer.invoke('updater:install'),
+  openUpdatesFolder: () => ipcRenderer.invoke('updater:open-folder'),
+  onUpdateStateChange: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: any) => cb(state);
+    ipcRenderer.on('updater:state', listener);
+    return () => ipcRenderer.removeListener('updater:state', listener);
+  },
+
   // Character Guessr (角色猜猜)
   startGuessrRound: (config) => ipcRenderer.invoke('guessr:start', config),
   searchGuessrCharacters: (query) => ipcRenderer.invoke('guessr:search-characters', query),

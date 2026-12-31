@@ -11,6 +11,7 @@
     "dev": "node scripts/dev.mjs",
     "build:renderer": "tsc --noEmit && vite build",
     "build": "npm run build:renderer && npm run build:electron",
+    "dist:win": "npm run build && npx --yes electron-builder@25.1.8 --config electron-builder.json --win --publish never",
     "start": "electron ."
   },
   "dependencies": {

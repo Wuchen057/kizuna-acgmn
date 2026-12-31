@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type {
+  AppUpdateState,
   DashboardStats,
   MediaDetailBundle,
   MediaEpisode,
@@ -83,6 +84,8 @@ const FALLBACK_PREFS: UserPreferences = {
   preferMpvForLocal: false,
   mpvHardwareDecode: true,
   mpvAnime4K: true,
+  autoCheckUpdate: true,
+  updateMirrorUrl: '',
 };
 
 const MUSIC_DOCK_STORAGE_KEY = 'kizuna_music_dock_session_v1';
@@ -118,6 +121,24 @@ function loadSavedMusicSession(): RestoredMusicSession | null {
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    window.kizuna
+      .getUpdateState()
+      .then((s) => {
+        if (alive) setUpdateState(s);
+      })
+      .catch(() => {});
+    const unsub = window.kizuna.onUpdateStateChange((s) => {
+      if (alive) setUpdateState(s);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [allItems, setAllItems] = useState<MediaItem[]>([]);
   const [preferences, setPreferences] = useState<UserPreferences>(FALLBACK_PREFS);
@@ -433,6 +454,11 @@ export const App: React.FC = () => {
           onSelectTab={handleSelectTab}
           counts={counts}
           onOpenAddModal={() => handleOpenAddModal()}
+          updateAvailableVersion={
+            updateState && (updateState.status === 'available' || updateState.status === 'downloaded')
+              ? updateState.release?.tagName ?? null
+              : null
+          }
         />
 
         <div className="flex-1 flex flex-col min-w-0 h-full">
@@ -501,6 +527,7 @@ export const App: React.FC = () => {
                 <SourcesSettingsView
                   preferences={preferences}
                   onUpdatePreferences={handleUpdatePreferences}
+                  updateState={updateState}
                 />
               ) : (
                 <PosterWallView

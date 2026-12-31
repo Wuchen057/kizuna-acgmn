@@ -36,6 +36,7 @@ import {
   scanMusicFolder,
 } from './services/localMedia';
 import { ensureAnime4kShaders, getMpvStatus, launchMpvWithIpc } from './services/mpvPlayer';
+import { KizunaUpdater } from './services/updater';
 import {
   downloadOnlineNovelVolume,
   fetchSyncedLyricsOnline,
@@ -96,6 +97,8 @@ let wallpapersDir: string;
 let novelsCacheDir: string;
 let shadersDir: string;
 let imdbCacheDir: string;
+let updatesDir: string;
+let updater: KizunaUpdater;
 
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi']);
 
@@ -898,6 +901,17 @@ function registerIpcHandlers(): void {
     if (/^https?:\/\//i.test(url)) await shell.openExternal(url);
   });
 
+  // App Auto-Updater (GitHub Releases)
+  ipcMain.handle('updater:get-state', () => updater.getState());
+  ipcMain.handle('updater:check', () => updater.checkForUpdates());
+  ipcMain.handle('updater:download', () => updater.downloadUpdate(db.getPreferences().updateMirrorUrl));
+  ipcMain.handle('updater:cancel', () => updater.cancelDownload());
+  ipcMain.handle('updater:install', () => updater.installDownloadedUpdate());
+  ipcMain.handle('updater:open-folder', async () => {
+    fs.mkdirSync(updatesDir, { recursive: true });
+    await shell.openPath(updatesDir);
+  });
+
   // Character Guessr (角色猜猜 - 单人趣味游戏)
   ipcMain.handle('guessr:start', (_e, config: GuessrConfig) => {
     const libraryAnime = db
@@ -962,6 +976,7 @@ app.whenReady().then(async () => {
   novelsCacheDir = path.join(dataDir, 'novels');
   shadersDir = path.join(dataDir, 'shaders');
   imdbCacheDir = path.join(dataDir, 'imdb-datasets');
+  updatesDir = path.join(dataDir, 'updates');
 
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.mkdirSync(thumbsDir, { recursive: true });
@@ -969,8 +984,15 @@ app.whenReady().then(async () => {
   fs.mkdirSync(wallpapersDir, { recursive: true });
   fs.mkdirSync(novelsCacheDir, { recursive: true });
   fs.mkdirSync(imdbCacheDir, { recursive: true });
+  fs.mkdirSync(updatesDir, { recursive: true });
   ensureAnime4kShaders(shadersDir);
   initGuessrCacheDir(path.join(dataDir, 'cache'));
+
+  updater = new KizunaUpdater(updatesDir, (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('updater:state', state);
+    }
+  });
 
   db = new KizunaDatabase(dbPath);
   await db.init();
@@ -1045,6 +1067,17 @@ app.whenReady().then(async () => {
 
   registerIpcHandlers();
   createWindow();
+
+  // Silent startup update check (respects user's autoCheckUpdate preference)
+  setTimeout(() => {
+    try {
+      if (db?.getPreferences().autoCheckUpdate) {
+        updater.checkForUpdates().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }, 4500);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

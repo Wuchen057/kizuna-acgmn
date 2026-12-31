@@ -49,6 +49,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   preferMpvForLocal: false,
   mpvHardwareDecode: true,
   mpvAnime4K: true,
+  autoCheckUpdate: true,
+  updateMirrorUrl: '',
 };
 
 function parseReleaseInfo(releaseDate: string): { year: number | null; season: string | null } {

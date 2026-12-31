@@ -420,6 +420,46 @@ export interface UserPreferences {
   preferMpvForLocal: boolean;
   mpvHardwareDecode: boolean;
   mpvAnime4K: boolean;
+  autoCheckUpdate: boolean;
+  updateMirrorUrl: string;
+}
+
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export interface AppUpdateReleaseInfo {
+  version: string;
+  tagName: string;
+  name: string;
+  publishedAt: string;
+  releaseNotes: string;
+  htmlUrl: string;
+  assetName: string | null;
+  assetSize: number;
+  downloadUrl: string | null;
+  assetKind: 'exe' | 'msi' | 'zip' | 'none';
+}
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  repo: string;
+  isPackaged: boolean;
+  checkedAt: string | null;
+  release: AppUpdateReleaseInfo | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBytesPerSec: number;
+  downloadedFilePath: string | null;
+  message: string;
+  error: string | null;
 }
 
 export interface MpvStatusInfo {
@@ -819,6 +859,15 @@ export interface KizunaAPI {
   openExternalUrl: (url: string) => Promise<void>;
   toMediaUrl: (localPath: string | null) => string | null;
   toThumbUrl: (localPath: string | null, width?: number) => string | null;
+
+  // App Auto-Updater (GitHub Releases)
+  getUpdateState: () => Promise<AppUpdateState>;
+  checkForUpdates: () => Promise<AppUpdateState>;
+  downloadUpdate: () => Promise<AppUpdateState>;
+  cancelUpdateDownload: () => Promise<AppUpdateState>;
+  installDownloadedUpdate: () => Promise<{ ok: boolean; message: string }>;
+  openUpdatesFolder: () => Promise<void>;
+  onUpdateStateChange: (cb: (state: AppUpdateState) => void) => () => void;
 
   // Character Guessr (角色猜猜 - 单人趣味游戏)
   startGuessrRound: (config: GuessrConfig) => Promise<GuessrRoundStartResult>;

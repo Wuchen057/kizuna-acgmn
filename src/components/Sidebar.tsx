@@ -20,6 +20,7 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   counts: Record<MediaType, number>;
   onOpenAddModal: () => void;
+  updateAvailableVersion?: string | null;
 }
 
 const NAV_ITEMS: Array<{
@@ -43,6 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   counts,
   onOpenAddModal,
+  updateAvailableVersion,
 }) => {
   return (
     <aside className="w-60 shrink-0 h-full bg-[#0e111b]/82 backdrop-blur-xl border-r border-white/[0.07] flex flex-col select-none z-20">
@@ -114,14 +116,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-3 border-t border-white/[0.06]">
         <button
           onClick={() => onSelectTab('sources')}
-          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition cursor-pointer ${
+          className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm transition cursor-pointer ${
             activeTab === 'sources'
               ? 'bg-white/[0.1] text-white'
               : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.05]'
           }`}
         >
-          <Settings2 className={`w-4 h-4 ${activeTab === 'sources' ? 'text-accent' : 'text-slate-400'}`} />
-          <span>个性化 / 内容源与设置</span>
+          <span className="flex items-center gap-3 min-w-0">
+            <Settings2 className={`w-4 h-4 shrink-0 ${activeTab === 'sources' ? 'text-accent' : 'text-slate-400'}`} />
+            <span className="truncate">个性化 / 内容源与设置</span>
+          </span>
+          {updateAvailableVersion && (
+            <span
+              title={`发现新版本 ${updateAvailableVersion}`}
+              className="px-1.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/40 text-[10px] font-semibold text-emerald-300 shrink-0 animate-pulse"
+            >
+              NEW
+            </span>
+          )}
         </button>
       </div>
     </aside>

@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
+  CheckCircle2,
   Cpu,
   Database,
+  Download,
   ExternalLink,
   FolderOpen,
   Globe,
@@ -15,26 +18,54 @@ import {
   Plug,
   Plus,
   QrCode,
+  RefreshCw,
+  Rocket,
   Sparkles,
   Trash2,
+  XCircle,
 } from 'lucide-react';
-import type { AppSettings, ContentSource, MediaType, MpvStatusInfo, UserPreferences } from '@shared/types';
+import type {
+  AppSettings,
+  AppUpdateState,
+  ContentSource,
+  MediaType,
+  MpvStatusInfo,
+  UserPreferences,
+} from '@shared/types';
 import { MEDIA_TYPE_META } from '@/lib/constants';
 import { BUILTIN_WALLPAPERS, THEME_PRESETS } from '@/lib/theme';
 
 interface SourcesSettingsViewProps {
   preferences: UserPreferences;
   onUpdatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
+  updateState?: AppUpdateState | null;
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export const SourcesSettingsView: React.FC<SourcesSettingsViewProps> = ({
   preferences,
   onUpdatePreferences,
+  updateState: externalUpdateState,
 }) => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [sources, setSources] = useState<ContentSource[]>([]);
   const [mpvStatus, setMpvStatus] = useState<MpvStatusInfo | null>(null);
   const [thumbMsg, setThumbMsg] = useState<string | null>(null);
+
+  // Auto-Updater state
+  const [localUpdateState, setLocalUpdateState] = useState<AppUpdateState | null>(externalUpdateState ?? null);
+  const [updateMirrorDraft, setUpdateMirrorDraft] = useState(preferences.updateMirrorUrl || '');
+  const [mirrorSaved, setMirrorSaved] = useState(false);
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
+
+  const updateState = externalUpdateState ?? localUpdateState;
 
   // Source form
   const [name, setName] = useState('');
@@ -65,7 +96,46 @@ export const SourcesSettingsView: React.FC<SourcesSettingsViewProps> = ({
 
   useEffect(() => {
     loadData();
-  }, []);
+    if (!externalUpdateState) {
+      window.kizuna
+        .getUpdateState()
+        .then(setLocalUpdateState)
+        .catch(() => {});
+    }
+  }, [externalUpdateState]);
+
+  useEffect(() => {
+    setUpdateMirrorDraft(preferences.updateMirrorUrl || '');
+  }, [preferences.updateMirrorUrl]);
+
+  const handleCheckUpdates = async () => {
+    setInstallNotice(null);
+    const next = await window.kizuna.checkForUpdates();
+    setLocalUpdateState(next);
+  };
+
+  const handleDownloadUpdate = async () => {
+    setInstallNotice(null);
+    const next = await window.kizuna.downloadUpdate();
+    setLocalUpdateState(next);
+  };
+
+  const handleCancelDownload = async () => {
+    const next = await window.kizuna.cancelUpdateDownload();
+    setLocalUpdateState(next);
+  };
+
+  const handleInstallUpdate = async () => {
+    const res = await window.kizuna.installDownloadedUpdate();
+    setInstallNotice(res.message);
+  };
+
+  const handleSaveUpdateMirror = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onUpdatePreferences({ updateMirrorUrl: updateMirrorDraft.trim() });
+    setMirrorSaved(true);
+    setTimeout(() => setMirrorSaved(false), 2200);
+  };
 
   // Poll Bilibili QR status while QR is shown
   useEffect(() => {
@@ -165,11 +235,212 @@ export const SourcesSettingsView: React.FC<SourcesSettingsViewProps> = ({
   return (
     <div className="p-7 max-w-5xl mx-auto space-y-7 pb-20">
       <div>
-        <h1 className="text-2xl font-bold text-white">个性化基地、弹幕与内容源设置</h1>
+        <h1 className="text-2xl font-bold text-white">个性化基地、更新与内容源设置</h1>
         <p className="text-xs text-slate-400 mt-1">
-          自由定制动态主题取色、二次元壁纸背景、弹幕接口以及在线 MacCMS / MangaDex / 本地内容源。
+          支持一键检查与下载新版本安装包、自由定制动态主题取色、二次元壁纸背景、弹幕接口以及在线内容源。
         </p>
       </div>
+
+      {/* 0. App Software Update & Auto Installer */}
+      <section className="p-6 rounded-3xl bg-[#131724]/82 backdrop-blur-md border border-white/[0.08] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sky-500/20 text-sky-300 flex items-center justify-center">
+              <Rocket className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-white">客户端检查更新</h2>
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.08] text-[11px] font-mono text-slate-200">
+                  v{updateState?.currentVersion || '0.1.0'}
+                </span>
+                {updateState?.status === 'up-to-date' && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/18 border border-emerald-400/30 text-[10px] text-emerald-300 flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" />
+                    已是最新
+                  </span>
+                )}
+                {(updateState?.status === 'available' || updateState?.status === 'downloaded') && updateState.release && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-[10px] text-amber-200 font-semibold">
+                    发现新版本 {updateState.release.tagName}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {updateState?.message || '连接 GitHub Releases 自动检测新安装包，支持客户端内直连下载与一键安装。'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {updateState?.status === 'downloading' ? (
+              <button
+                type="button"
+                onClick={handleCancelDownload}
+                className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-rose-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                取消下载
+              </button>
+            ) : updateState?.status === 'downloaded' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleInstallUpdate}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  <Rocket className="w-3.5 h-3.5" />
+                  立即安装并重启
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.kizuna.openUpdatesFolder()}
+                  className="px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/15 text-slate-200 text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  安装包目录
+                </button>
+              </>
+            ) : (
+              <>
+                {updateState?.status === 'available' && updateState.release?.downloadUrl && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadUpdate}
+                    className="px-4 py-2 rounded-xl bg-accent hover:brightness-110 text-white text-xs font-semibold flex items-center gap-1.5 shadow-accent cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    下载安装包
+                    {updateState.release.assetSize > 0 && ` (${formatBytes(updateState.release.assetSize)})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCheckUpdates}
+                  disabled={updateState?.status === 'checking'}
+                  className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/15 disabled:opacity-55 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  {updateState?.status === 'checking' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5 text-sky-300" />
+                  )}
+                  {updateState?.status === 'checking' ? '检测中...' : '检查更新'}
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                window.kizuna.openExternalUrl(
+                  updateState?.release?.htmlUrl || `https://github.com/${updateState?.repo || 'Wuchen057/kizuna-acgmn'}/releases`,
+                )
+              }
+              className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/12 text-slate-300 text-xs flex items-center gap-1 cursor-pointer"
+              title="在浏览器打开 GitHub Releases 页面"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              发布页
+            </button>
+          </div>
+        </div>
+
+        {/* Live Download Progress Bar */}
+        {updateState?.status === 'downloading' && (
+          <div className="p-3.5 rounded-2xl bg-black/35 border border-sky-400/25 space-y-2 text-xs">
+            <div className="flex items-center justify-between text-slate-200 tabular-nums">
+              <span className="truncate">{updateState.release?.assetName || '正在下载安装包...'}</span>
+              <span className="font-semibold text-sky-300 shrink-0 ml-3">
+                {updateState.percent}% · {formatBytes(updateState.downloadedBytes)}
+                {updateState.totalBytes > 0 ? ` / ${formatBytes(updateState.totalBytes)}` : ''}
+                {updateState.speedBytesPerSec > 0 ? ` · ${formatBytes(updateState.speedBytesPerSec)}/s` : ''}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-sky-400 to-indigo-500 transition-all duration-200"
+                style={{ width: `${Math.max(2, updateState.percent)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Error or Install Notice */}
+        {updateState?.error && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+            <span>错误详情：{updateState.error}</span>
+          </div>
+        )}
+        {installNotice && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-400/30 text-xs text-emerald-200">
+            {installNotice}
+          </div>
+        )}
+
+        {/* Release Details & Changelog */}
+        {updateState?.release && (updateState.status === 'available' || updateState.status === 'downloaded') && (
+          <div className="p-4 rounded-2xl bg-white/[0.035] border border-white/[0.08] space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+              <div className="font-semibold text-white">
+                {updateState.release.name}
+                {updateState.release.assetName && (
+                  <span className="ml-2 text-[11px] font-mono text-sky-300">{updateState.release.assetName}</span>
+                )}
+              </div>
+              {updateState.release.publishedAt && (
+                <span className="text-[11px] text-slate-400">
+                  发布于 {updateState.release.publishedAt.slice(0, 10)}
+                </span>
+              )}
+            </div>
+            {updateState.release.releaseNotes && (
+              <pre className="text-[11px] text-slate-300 whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto bg-black/25 rounded-xl p-3 border border-white/[0.05]">
+                {updateState.release.releaseNotes}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {/* Auto-check toggle + Optional GitHub Mirror */}
+        <div className="pt-3 border-t border-white/[0.07] grid grid-cols-1 md:grid-cols-12 gap-3 items-center text-xs">
+          <div className="md:col-span-5 flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+            <div>
+              <div className="text-slate-200 font-medium">启动时自动检查更新</div>
+              <div className="text-[10px] text-slate-500 mt-0.5">静默检测新版本并在左侧设置栏提示</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ autoCheckUpdate: !preferences.autoCheckUpdate })}
+              className={`w-11 h-6 rounded-full p-0.5 transition cursor-pointer shrink-0 ${
+                preferences.autoCheckUpdate ? 'bg-accent' : 'bg-white/15'
+              }`}
+            >
+              <div
+                className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                  preferences.autoCheckUpdate ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveUpdateMirror} className="md:col-span-7 flex items-center gap-2">
+            <input
+              value={updateMirrorDraft}
+              onChange={(e) => setUpdateMirrorDraft(e.target.value)}
+              placeholder="可选：GitHub 下载加速镜像前缀（如 https://ghfast.top/，留空直连）"
+              className="flex-1 px-3 py-2.5 rounded-xl bg-black/35 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-accent"
+            />
+            <button
+              type="submit"
+              className="px-3.5 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-xs text-slate-200 font-medium shrink-0 cursor-pointer"
+            >
+              {mirrorSaved ? '✓ 已保存' : '保存镜像'}
+            </button>
+          </form>
+        </div>
+      </section>
 
       {/* 1. Visual Personalization Studio */}
       <section className="p-6 rounded-3xl bg-[#131724]/82 backdrop-blur-md border border-white/[0.08] space-y-6">

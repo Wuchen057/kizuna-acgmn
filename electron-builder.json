@@ -1,0 +1,36 @@
+{
+  "appId": "com.kizuna.acgmn",
+  "productName": "Kizuna",
+  "copyright": "Copyright © 2026 Kizuna ACGMN",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-electron/**/*",
+    "package.json"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "artifactName": "Kizuna-Setup-${version}-x64.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Kizuna"
+  },
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "Wuchen057",
+      "repo": "kizuna-acgmn"
+    }
+  ]
+}
